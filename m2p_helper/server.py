@@ -1,0 +1,442 @@
+"""The local helper: serves the add-in's pages and the JSON API on https://localhost:8765.
+
+Security model (the helper runs code, so it must only obey the add-in):
+  * binds 127.0.0.1 only;
+  * the Host header must name this server (defeats DNS rebinding);
+  * every /api call needs the per-install token in X-M2P-Token. The token is written into the
+    add-in pages this server serves, which other web sites cannot read (same-origin policy), and a
+    custom header forces a CORS preflight that this server never approves for foreign origins;
+  * an Origin header, when present, must be this server or an origin listed in config.json;
+  * pages may only be framed by Office hosts (Content-Security-Policy frame-ancestors).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import contextlib
+import importlib.metadata as md
+import inspect
+import json
+import mimetypes
+import os
+import re
+import secrets
+import ssl
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__
+
+ADDIN_DIR = Path(__file__).resolve().parent / "web"
+THUMBS_DIR = Path(__file__).resolve().parent / "thumbs"
+ICONS_DIR = Path(__file__).resolve().parent / "icons"
+CONF = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx"))
+MAX_BODY = 200 * 1024 * 1024
+FRAME_ANCESTORS = (
+    "'self' https://*.officeapps.live.com https://*.office.com https://*.office365.com "
+    "https://*.sharepoint.com https://*.microsoft.com https://*.cloud.microsoft https://*.office.net"
+)
+
+
+def token() -> str:
+    CONF.mkdir(parents=True, exist_ok=True)
+    f = CONF / "token"
+    if not f.exists():
+        f.write_text(secrets.token_urlsafe(24))
+        with contextlib.suppress(OSError):
+            os.chmod(f, 0o600)
+    return f.read_text().strip()
+
+
+def load_config() -> dict:
+    f = CONF / "config.json"
+    try:
+        return json.loads(f.read_text()) if f.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+class Helper:
+    """Shared state: job manager, catalog, token."""
+
+    def __init__(self, port: int, workers: int, scheme: str):
+        import m2p_presets
+
+        from .jobs import JobManager
+
+        self.port, self.scheme = port, scheme
+        self.token = token()
+        self.config = load_config()
+        self.presets = m2p_presets
+        m2p_presets.load_user_presets()
+        self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
+        self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
+            self.config.get("origins", [])
+        )
+        self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        self.started = time.time()
+
+    def catalog(self) -> dict:
+        items = self.presets.catalog()
+        for d in items:
+            d["thumb"] = f"/thumbs/{d['id']}.jpg" if (THUMBS_DIR / f"{d['id']}.jpg").exists() else None
+        return {
+            "categories": self.presets.CATEGORIES,
+            "presets": items,
+            "user_errors": dict(self.presets.USER_ERRORS),
+            "user_dir": str(self.presets.USER_DIR),
+        }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"m2p-helper/{__version__}"
+    protocol_version = "HTTP/1.1"
+    H: Helper = None  # set by serve()
+
+    def log_message(self, fmt, *args):  # quieter log: method, path, status
+        if os.environ.get("M2P_LOG"):
+            sys.stderr.write("[m2p] " + fmt % args + "\n")
+
+    # ------------------------------------------------------------------ plumbing
+    def _host_ok(self) -> bool:
+        return self.headers.get("Host", "") in self.H.hosts
+
+    def _origin_ok(self) -> bool:
+        o = self.headers.get("Origin")
+        return o is None or o in self.H.origins
+
+    def _common_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        o = self.headers.get("Origin")
+        if o and o in self.H.origins:
+            self.send_header("Access-Control-Allow-Origin", o)
+            self.send_header("Vary", "Origin")
+
+    def _json(self, code: int, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self._common_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, code: int, msg: str, **extra):
+        self._json(code, {"error": msg, **extra})
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw or b"{}")
+        except ValueError:
+            raise ValueError("the request body is not valid JSON") from None
+
+    def _authorized(self) -> bool:
+        return secrets.compare_digest(self.headers.get("X-M2P-Token", ""), self.H.token)
+
+    def _guard(self, api: bool) -> bool:
+        if not self._host_ok():
+            self._err(421, "wrong host")
+            return False
+        if not self._origin_ok():
+            self._err(403, "origin not allowed")
+            return False
+        if api and not self._authorized():
+            self._err(401, "missing or wrong token: reload the add-in from the helper")
+            return False
+        return True
+
+    # ------------------------------------------------------------------ verbs
+    def do_OPTIONS(self):
+        if not self._host_ok() or not self._origin_ok():
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(204)
+        self._common_headers()
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-M2P-Token")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        p = url.path
+        if p.startswith("/api/"):
+            if not self._guard(True):
+                return None
+            try:
+                return self._api_get(p, parse_qs(url.query))
+            except Exception as e:  # noqa: BLE001
+                return self._err(500, f"{type(e).__name__}: {e}")
+        if not self._guard(False):
+            return None
+        if p in ("/", "/studio"):
+            self.send_response(302)
+            self.send_header("Location", "/addin/taskpane.html?studio=1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        if p.startswith("/thumbs/"):
+            return self._static(THUMBS_DIR, p[len("/thumbs/") :])
+        if p.startswith("/icons/"):
+            return self._static(ICONS_DIR, p[len("/icons/") :])
+        if p.startswith("/addin/"):
+            return self._static(ADDIN_DIR, p[len("/addin/") :])
+        if p == "/manifest.xml":
+            from .manifest import build_manifest
+
+            body = build_manifest(f"{self.H.scheme}://localhost:{self.H.port}", self.H.catalog()).encode()
+            self.send_response(200)
+            self._common_headers()
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Disposition", 'attachment; filename="manim2pptx-manifest.xml"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
+        self._err(404, "not found")
+
+    def do_POST(self):
+        p = urlparse(self.path).path
+        if not p.startswith("/api/") or not self._guard(True):
+            if not p.startswith("/api/"):
+                self._err(404, "not found")
+            return None
+        try:
+            body = self._body()
+            return self._api_post(p, body)
+        except ValueError as e:
+            return self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            return self._err(500, f"{type(e).__name__}: {e}")
+
+    def do_DELETE(self):
+        p = urlparse(self.path).path
+        if not self._guard(True):
+            return None
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})", p)
+        if not m:
+            return self._err(404, "not found")
+        return self._json(200, {"cancelled": self.H.jobs.cancel(m.group(1))})
+
+    # ------------------------------------------------------------------ static files
+    def _static(self, base: Path, rel: str):
+        rel = rel.split("?")[0]
+        target = (base / rel).resolve()
+        if base.resolve() not in target.parents or not target.is_file():
+            return self._err(404, "not found")
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix == ".html":
+            cmds = json.dumps({"presets": sorted(self.H.presets.REGISTRY), "categories": self.H.presets.CATEGORIES})
+            data = (
+                data.decode("utf-8")
+                .replace("%%M2P_TOKEN%%", self.H.token)
+                .replace("%%M2P_VERSION%%", __version__)
+                .replace("%%M2P_COMMANDS%%", cmds)
+                .encode("utf-8")
+            )
+            ctype = "text/html; charset=utf-8"
+        elif target.suffix == ".js":
+            ctype = "text/javascript; charset=utf-8"
+        self.send_response(200)
+        self._common_headers()
+        self.send_header("Content-Type", ctype)
+        if target.suffix == ".html":
+            self.send_header(
+                "Content-Security-Policy", f"frame-ancestors {FRAME_ANCESTORS}; object-src 'none'; base-uri 'self'"
+            )
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ------------------------------------------------------------------ API
+    def _api_get(self, p: str, q: dict):
+        H = self.H
+        if p == "/api/health":
+            st = H.jobs.status()
+            return self._json(
+                200,
+                {
+                    "ok": True,
+                    "version": __version__,
+                    "manim": _ver("manim"),
+                    "python": sys.version.split()[0],
+                    "uptime_s": round(time.time() - H.started),
+                    "workers": st["workers"],
+                    "queued": st["queued"],
+                    "ready": any(w["ready"] for w in st["workers"]),
+                },
+            )
+        if p == "/api/presets":
+            return self._json(200, H.catalog())
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})", p)
+        if m:
+            job = H.jobs.get(m.group(1))
+            if job is None:
+                return self._err(404, "unknown job (the helper may have restarted)")
+            return self._json(200, job.public(with_pptx=False))
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})/pptx", p)
+        if m:
+            job = H.jobs.get(m.group(1))
+            if job is None or job.state != "done" or not job.result or "pptx_b64" not in job.result:
+                return self._err(404, "no slides for this job")
+            return self._json(200, {"pptx_b64": job.result["pptx_b64"], "report": job.result.get("report")})
+        m = re.fullmatch(r"/api/source/([a-z0-9_]+)", p)
+        if m:
+            return self._json(200, {"source": preset_source(H.presets, m.group(1))})
+        if p == "/api/user-presets":
+            d = H.presets.USER_DIR
+            files = sorted(x.name for x in d.glob("*.py")) if d.is_dir() else []
+            return self._json(200, {"dir": str(d), "files": files, "errors": dict(H.presets.USER_ERRORS)})
+        return self._err(404, "not found")
+
+    def _api_post(self, p: str, body: dict):
+        H = self.H
+        if p == "/api/jobs":
+            spec = _clean_spec(body)
+            job = H.jobs.submit(spec)
+            return self._json(202, job.public())
+        if p == "/api/validate":
+            cls = H.presets.REGISTRY.get(body.get("preset", ""))
+            if cls is None:
+                return self._err(404, "unknown preset")
+            _, errors = H.presets.validate_all(cls.full_schema(), body.get("values") or {})
+            return self._json(200, {"errors": errors})
+        if p == "/api/theme":
+            from .theme import read_theme
+
+            try:
+                data = base64.b64decode(body.get("pptx_b64", ""), validate=True)
+            except (binascii.Error, ValueError):
+                return self._err(400, "pptx_b64 is not base64")
+            try:
+                return self._json(200, read_theme(data))
+            except Exception as e:  # noqa: BLE001
+                return self._err(422, f"could not read the presentation's theme: {e}")
+        if p == "/api/user-presets":
+            name = str(body.get("name", ""))
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,40}", name):
+                return self._err(400, "name: letters, digits and _ only, starting with a letter")
+            src = str(body.get("source", ""))
+            if "class " not in src or "Preset" not in src:
+                return self._err(400, "the code must define a class based on Preset (see the Code view's template)")
+            d = H.presets.USER_DIR
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{name}.py").write_text(src, encoding="utf-8")
+            H.presets.load_user_presets()
+            H.jobs.restart_workers()
+            errs = dict(H.presets.USER_ERRORS)
+            return self._json(200, {"saved": f"{name}.py", "errors": errs})
+        if p == "/api/cancel-group":
+            n = 0
+            for j in list(H.jobs.jobs.values()):
+                if j.group == body.get("group") and j.state in ("queued", "running"):
+                    n += H.jobs.cancel(j.id)
+            return self._json(200, {"cancelled": n})
+        return self._err(404, "not found")
+
+
+def _ver(pkg):
+    try:
+        return md.version(pkg)
+    except md.PackageNotFoundError:
+        return None
+
+
+def _clean_spec(body: dict) -> dict:
+    """Only the fields the engine reads, with sizes bounded."""
+    kind = body.get("kind", "preset")
+    if kind not in ("preset", "code"):
+        raise ValueError("kind must be preset or code")
+    spec = {
+        "kind": kind,
+        "values": body.get("values") or {},
+        "theme": body.get("theme") or {},
+        "options": body.get("options") or {},
+        "group": body.get("group"),
+    }
+    if kind == "preset":
+        spec["preset"] = str(body.get("preset", ""))
+    else:
+        src = str(body.get("source", ""))
+        if len(src) > 500_000:
+            raise ValueError("code too long")
+        spec["source"], spec["scene"] = src, body.get("scene") or None
+    opts = spec["options"]
+    allowed = {"pacing", "mode", "slide_w", "slide_h", "fps", "preview", "compile", "preview_width", "anim_width"}
+    spec["options"] = {k: v for k, v in opts.items() if k in allowed}
+    if spec["options"].get("pacing") not in (None, "click", "auto", "markers"):
+        raise ValueError("pacing must be click, auto or markers")
+    if spec["options"].get("preview") not in (None, "none", "still", "animation"):
+        raise ValueError("preview must be none, still or animation")
+    if body.get("no_cache"):
+        spec["no_cache"] = True
+    return spec
+
+
+def preset_source(presets, pid: str) -> str:
+    """A self-contained starting point for the Code view: the preset as a subclass you can edit."""
+    cls = presets.REGISTRY.get(pid)
+    if cls is None:
+        raise ValueError("unknown preset")
+    body = inspect.getsource(cls)
+    name = cls.__name__
+    header = (
+        f"# Starting point: the '{cls.NAME}' preset. Edit build(), keep SCHEMA in step with what you use.\n"
+        f"# Save as a preset (Code view > Save as preset) and it appears in the gallery.\n"
+        f"from {cls.__module__} import *          # the helpers this preset uses\n"
+        f"from m2p_presets.core import P, Preset, ParamError\n\n"
+    )
+    body = re.sub(rf"^class {name}\(", f"class My{name}(", body, count=1, flags=re.M)
+    body = re.sub(r'ID, NAME, CATEGORY = "([^"]+)", "([^"]+)"', r'ID, NAME, CATEGORY = "my_\1", "My \2"', body, count=1)
+    return header + body
+
+
+def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(cert), str(key))
+    return ctx
+
+
+def serve(
+    port: int = 8765,
+    workers: int = 2,
+    http: bool = False,
+    cert: Path | None = None,
+    key: Path | None = None,
+    ready_event: threading.Event | None = None,
+):
+    scheme = "http" if http else "https"
+    Handler.H = Helper(port, workers, scheme)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.daemon_threads = True
+    if not http:
+        cert = cert or CONF / "certs" / "localhost.pem"
+        key = key or CONF / "certs" / "localhost-key.pem"
+        if not cert.exists():
+            raise SystemExit(f"no certificate at {cert}: run 'm2p setup' first (or start with --http for testing)")
+        httpd.socket = make_ssl_context(cert, key).wrap_socket(httpd.socket, server_side=True)
+    print(
+        f"manim2pptx helper {__version__} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
+        flush=True,
+    )
+    if ready_event:
+        ready_event.set()
+    try:
+        httpd.serve_forever(poll_interval=0.25)
+    finally:
+        Handler.H.jobs.shutdown()

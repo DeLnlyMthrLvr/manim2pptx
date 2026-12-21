@@ -1,0 +1,127 @@
+"""Helper tests: presets, engine errors, manifest/ribbon consistency, certificates, theme reading."""
+
+import io
+import re
+import ssl
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import m2p_presets  # noqa: E402
+from m2p_helper import engine  # noqa: E402
+from m2p_helper.manifest import build_manifest  # noqa: E402
+
+WEB = ROOT / "m2p_helper" / "web"
+
+
+def _run(spec):
+    return engine.run(spec, lambda *a: None)
+
+
+def test_catalog_is_complete():
+    cat = m2p_presets.catalog()
+    assert len(cat) >= 36
+    assert {p["category"] for p in cat} <= set(m2p_presets.CATEGORIES)
+    for p in cat:
+        assert p["name"] and p["description"] and p["schema"]
+
+
+@pytest.mark.parametrize("pid", ["function_plot", "write_equation", "vector_addition"])
+def test_preset_compiles_with_metadata(pid):
+    from pptx import Presentation
+
+    out = _run(
+        {
+            "kind": "preset",
+            "preset": pid,
+            "values": {"title": "T"},
+            "theme": {"name": "light"},
+            "options": {"preview": "still"},
+        }
+    )
+    assert out["still"].startswith("data:image/png")
+    import base64
+
+    prs = Presentation(io.BytesIO(base64.b64decode(out["pptx_b64"])))
+    assert len(prs.slides) == out["report"]["slides"] >= 1
+    tags = [r.target_part.blob for r in prs.slides[0].part.rels.values() if r.reltype.endswith("/tags")]
+    assert any(b"M2P_PRESET" in t and pid.encode() in t for t in tags)
+
+
+def test_bad_expression_points_at_field():
+    with pytest.raises(engine.JobError) as e:
+        _run({"kind": "preset", "preset": "function_plot", "values": {"f": "sin(x"}, "options": {"preview": "still"}})
+    assert e.value.field == "f"
+
+
+def test_code_error_names_line():
+    src = "from manim import *\nclass S(Scene):\n    def construct(self):\n        self.play(Create(Circl()))\n"
+    with pytest.raises(engine.JobError) as e:
+        _run({"kind": "code", "source": src, "options": {"preview": "still", "compile": False}})
+    assert "line 4" in str(e.value) and "NameError" in str(e.value)
+
+
+def test_latex_error_is_readable():
+    src = (
+        "from manim import *\nclass S(Scene):\n    def construct(self):\n        self.add(MathTex(r'\\fracc{1}{2}'))\n"
+    )
+    with pytest.raises(engine.JobError) as e:
+        _run({"kind": "code", "source": src, "options": {"preview": "still", "compile": False}})
+    assert "unknown command \\fracc" in str(e.value)
+
+
+def test_manifest_matches_task_pane_commands():
+    cat = m2p_presets.catalog()
+    xml = build_manifest("https://localhost:8765", {"categories": m2p_presets.CATEGORIES, "presets": cat})
+    from lxml import etree
+
+    root = etree.fromstring(xml.encode())
+    defined = {e.get("id") for e in root.iter() if e.get("DefaultValue") is not None and e.get("id")}
+    used = {e.get("resid") for e in root.iter() if e.get("resid")}
+    assert used <= defined
+    assert all(len(r) <= 32 for r in defined)
+    for g in root.iter("{http://schemas.microsoft.com/office/taskpaneappversionoverrides}Group"):
+        assert len(g.findall("{http://schemas.microsoft.com/office/taskpaneappversionoverrides}Control")) <= 6
+    fns = set(re.findall(r"<FunctionName>(\w+)</FunctionName>", xml))
+    app = (WEB / "app.js").read_text()
+    fixed = set(re.findall(r'assoc\("(\w+)"', app))
+    for f in fns:
+        assert f in fixed or re.fullmatch(r"cat\d+", f) or (f.startswith("p_") and f[2:] in {p["id"] for p in cat}), f
+    for p in cat:
+        assert f"p_{p['id']}" in fns
+
+
+def test_icons_exist_for_manifest():
+    xml = build_manifest(
+        "https://localhost:8765", {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()}
+    )
+    for name in set(re.findall(r"/icons/([\w-]+\.png)", xml)):
+        assert (ROOT / "m2p_helper" / "icons" / name).exists(), name
+
+
+def test_certificates(tmp_path):
+    from m2p_helper import certs
+
+    p = certs.ensure(tmp_path)
+    assert certs.days_left(p["cert"]) > 800
+    ctx = ssl.create_default_context(cafile=str(p["ca"]))
+    ctx.load_cert_chain(p["cert"], p["key"])  # key matches cert
+    ca_before = p["ca"].read_bytes()
+    certs.ensure(tmp_path)  # renewing keeps the same authority
+    assert p["ca"].read_bytes() == ca_before
+
+
+def test_read_theme_default_template():
+    from pptx import Presentation
+
+    from m2p_helper.theme import read_theme
+
+    buf = io.BytesIO()
+    Presentation().save(buf)
+    t = read_theme(buf.getvalue())
+    assert t["slide"] == {"w": 9144000, "h": 6858000}
+    assert t["theme"]["background"].upper() == "#FFFFFF" and len(t["theme"]["accents"]) == 6

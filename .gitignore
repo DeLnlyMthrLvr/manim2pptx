@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Manim and build outputs
+media/
+out/
+verify/
+scratch/
+*.pptx
+!tests/fixtures/*.pptx
+
+# Node (task-pane tests)
+node_modules/
+
+# Third-party schema sources (clone python-pptx here for tools/validate.py)
+tools/pptx-src/
+tools/oxval/bin/
+tools/oxval/obj/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

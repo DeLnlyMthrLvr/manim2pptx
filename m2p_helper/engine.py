@@ -1,0 +1,288 @@
+"""One compile, start to finish: preset or user code -> recorded scene -> .pptx (+ previews).
+
+Runs inside a worker process (see jobs.py). Everything here is synchronous and single-threaded,
+because Manim's configuration is global."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+ENGINE_VERSION = "0.2.0"
+DEFAULT_SLIDE = (12192000, 6858000)  # 16:9 widescreen, EMU
+
+
+class JobError(Exception):
+    """A failure to report to the user as is (bad parameter, scene error)."""
+
+    def __init__(self, msg: str, *, field: str | None = None, detail: str = ""):
+        super().__init__(msg)
+        self.field, self.detail = field, detail
+
+
+def _configure(aspect: float, work: Path):
+    from manim import config
+
+    config.frame_height = 8.0
+    config.frame_width = 8.0 * aspect
+    config.pixel_height = 1080
+    config.pixel_width = int(round(1080 * aspect))
+    config.media_dir = str(work / "media")
+    config.disable_caching = True
+    config.verbosity = "ERROR"
+    config.progress_bar = "none"
+    config.write_to_movie = False
+
+
+def presets_module():
+    import m2p_presets
+
+    return m2p_presets
+
+
+def _load_code(source: str, scene: str | None):
+    """Import user code from a temp file (so inspect can find its source) and pick the scene."""
+    from manim import Scene
+
+    d = Path(tempfile.mkdtemp(prefix="m2p_code_"))
+    name = "m2p_user_" + hashlib.sha1(source.encode()).hexdigest()[:10]
+    f = d / f"{name}.py"
+    f.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(name, f)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as e:  # noqa: BLE001
+        raise JobError(f"the code does not run: {type(e).__name__}: {e}", detail=traceback.format_exc(limit=4)) from e
+    scenes = [v for v in vars(mod).values() if isinstance(v, type) and issubclass(v, Scene) and v.__module__ == name]
+    if scene:
+        cls = getattr(mod, scene, None)
+        if cls is None:
+            raise JobError(f"no scene called {scene} in the code (found: {', '.join(c.__name__ for c in scenes)})")
+        return cls
+    if len(scenes) != 1:
+        raise JobError(
+            "the code must define exactly one Scene, or name the one to use"
+            f" (found {len(scenes)}: {', '.join(c.__name__ for c in scenes)})"
+        )
+    return scenes[0]
+
+
+def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
+    """spec:
+        kind: "preset" | "code"
+        preset: id                 (preset)        source, scene (code)
+        values: {...}              parameter values
+        theme: {...}               Theme fields (optional)
+        options: {pacing, mode, slide_w, slide_h, fps, preview: none|still|animation, compile: bool}
+    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "timings"}"""
+    from manim2pptx import CompileOptions, compile_scene, record_scene
+    from manim2pptx.drawingml import Frame
+    from manim2pptx.overlay import title_overlay
+
+    t0 = time.time()
+    opts = dict(spec.get("options") or {})
+    sw, sh = int(opts.get("slide_w") or DEFAULT_SLIDE[0]), int(opts.get("slide_h") or DEFAULT_SLIDE[1])
+    if not (1_000_000 <= sw <= 51_206_400 and 1_000_000 <= sh <= 51_206_400):
+        raise JobError("slide size out of range")
+    work = Path(tempfile.mkdtemp(prefix="m2p_job_"))
+    _configure(sw / sh, work)
+    theme = dict(spec.get("theme") or {})
+    values = dict(spec.get("values") or {})
+    preview = opts.get("preview", "none")
+    do_compile = bool(opts.get("compile", True))
+    fps_given = opts.get("fps")
+
+    progress("preparing", 0.02)
+    if spec.get("kind", "preset") == "preset":
+        pm = presets_module()
+        cls = pm.REGISTRY.get(spec.get("preset", ""))
+        if cls is None:
+            raise JobError(f"unknown preset '{spec.get('preset')}'")
+        checked, errors = pm.validate_all(cls.full_schema(), values)
+        if errors:
+            k = next(iter(errors))
+            e = JobError(f"{_label(cls, k)}: {errors[k]}", field=k)
+            e.errors = errors
+            raise e
+        values = checked
+        pacing = opts.get("pacing") or "markers"
+        name = cls.NAME
+        notes = cls.NOTES or cls.DESCRIPTION
+        with contextlib.suppress(KeyError, IndexError, ValueError):
+            notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
+    else:
+        cls = _load_code(spec.get("source", ""), spec.get("scene") or None)
+        pacing = opts.get("pacing") or "click"
+        name = cls.__name__
+        notes = (cls.__doc__ or "").strip()
+    params = dict(values, _theme=theme)
+    # frame rate by purpose: the slides need smooth motion, a still preview only the end state
+    if fps_given:
+        fps = float(fps_given)
+    elif do_compile:
+        fps = float(getattr(cls, "FPS", 30))
+    else:
+        fps = 10.0 if preview == "animation" else 2.0
+
+    progress("recording", 0.1)
+    try:
+        ir = record_scene(cls, fps=fps, params=params)
+    except JobError:
+        raise
+    except ValueError as e:
+        if type(e).__name__ == "ParamError":
+            raise JobError(
+                f"{_label(cls, e.param)}: {e.msg}" if hasattr(cls, "full_schema") else str(e), field=e.param
+            ) from None
+        raise _recording_error(e, spec.get("kind", "preset")) from e
+    except Exception as e:  # noqa: BLE001
+        raise _recording_error(e, spec.get("kind", "preset")) from e
+    t_rec = time.time()
+    out: dict = {"values": {k: v for k, v in values.items() if not k.startswith("_")}, "warnings": list(ir.warnings)}
+
+    if preview in ("still", "animation"):
+        from . import preview as pv
+
+        progress("preview", 0.6)
+        out["still"] = pv.data_url("image/png", pv.still_png(ir, int(opts.get("preview_width", 640))))
+        if preview == "animation":
+            out["animation"] = pv.data_url("image/webp", pv.animation_webp(ir, int(opts.get("anim_width", 480))))
+    t_prev = time.time()
+
+    if do_compile:
+        progress("compiling", 0.75)
+        frame = Frame(ir.frame_width, ir.frame_height, sw)
+        from m2p_presets.core import Theme
+
+        th = Theme.from_dict(theme)
+        title = str(values.get("title", "") or "").strip()
+        overlay = (
+            title_overlay(frame, title, color=th.text, muted=th.muted, accent=th.accent(1), font=th.title_font)
+            if title
+            else ""
+        )
+        copts = CompileOptions(mode=opts.get("mode", "auto"), pacing=pacing, slide_width_emu=sw)
+        extra = {
+            "M2P_KIND": spec.get("kind", "preset"),
+            "M2P_NAME": name,
+            "M2P_THEME": json.dumps(theme),
+            "M2P_ENGINE": ENGINE_VERSION,
+        }
+        if spec.get("kind", "preset") == "preset":
+            extra.update({"M2P_PRESET": spec["preset"], "M2P_VALUES": json.dumps(out["values"], sort_keys=True)})
+        else:
+            extra.update({"M2P_VALUES": json.dumps(out["values"], sort_keys=True)})
+        pptx = work / "out.pptx"
+        rep = compile_scene(
+            ir,
+            copts,
+            str(pptx),
+            overlay_xml=overlay,
+            notes=notes,
+            auto_start=True,
+            extra_tags=extra,
+            embed_source=spec.get("kind") == "code",
+        )
+        out["pptx_b64"] = base64.b64encode(pptx.read_bytes()).decode("ascii")
+        out["report"] = {
+            "slides": rep.slides,
+            "shapes": rep.shapes,
+            "plays": len(rep.plays),
+            "strategies": [p["strategy"] for p in rep.plays],
+            "warnings": list(ir.warnings),
+            "bytes": pptx.stat().st_size,
+        }
+    out["timings"] = {
+        "record_s": round(t_rec - t0, 2),
+        "preview_s": round(t_prev - t_rec, 2),
+        "total_s": round(time.time() - t0, 2),
+    }
+    progress("done", 1.0)
+    return out
+
+
+def _label(cls, name):
+    for p in cls.full_schema():
+        if p.name == name:
+            return p.label
+    return name
+
+
+def _fmt(v):
+    if isinstance(v, list):
+        return ", ".join(f"{x:g}" if isinstance(x, (int, float)) else str(x) for x in v)
+    if isinstance(v, float):
+        return f"{v:g}"
+    return v
+
+
+def cache_key(spec: dict) -> str:
+    """Same inputs -> same output: preset/code, values, theme, slide size, options, engine version."""
+    import manim2pptx
+
+    blob = json.dumps(
+        {k: spec.get(k) for k in ("kind", "preset", "source", "scene", "values", "theme", "options")},
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(
+        (
+            blob + ENGINE_VERSION + manim2pptx.__version__
+            if hasattr(manim2pptx, "__version__")
+            else blob + ENGINE_VERSION
+        ).encode()
+    ).hexdigest()[:24]
+
+
+def _latex_problem(text: str) -> str | None:
+    """Pull the first LaTeX error ('! ...' plus the offending line) out of manim's log file."""
+    m = re.search(r"log file: (\S+\.log)", text)
+    if not m or not os.path.exists(m.group(1)):
+        return None
+    lines = Path(m.group(1)).read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("! "):
+            if "Undefined control sequence" in ln and i + 1 < len(lines):
+                cs = re.findall(r"\\[A-Za-z@]+", lines[i + 1])
+                if cs:
+                    return f"unknown command {cs[-1]}"
+            ctx = next((l.strip() for l in lines[i + 1 : i + 8] if re.match(r"l\.\d+", l)), "")
+            return ln[2:].strip() + (f" (near: {ctx.split(' ', 1)[-1]})" if ctx else "")
+    return None
+
+
+def _recording_error(e: Exception, kind: str) -> JobError:
+    """A readable message for a failure inside construct(): LaTeX problem, or the user's line number."""
+    tb = traceback.format_exc(limit=8)
+    text = str(e).strip()
+    msg = text.splitlines()[-1] if text else type(e).__name__
+    if "latex" in text.lower() or "latex" in type(e).__name__.lower():
+        why = _latex_problem(text)
+        msg = "LaTeX could not typeset a label" + (f": {why}" if why else "; check the LaTeX fields")
+        return JobError(msg, detail=tb)
+    if kind == "code":
+        line = None
+        for fr in traceback.extract_tb(e.__traceback__):
+            if os.path.basename(fr.filename).startswith("m2p_user_"):
+                line = fr.lineno
+        if line:
+            msg = f"line {line}: {type(e).__name__}: {msg}"
+        else:
+            msg = f"{type(e).__name__}: {msg}"
+    return JobError(f"the animation failed while recording: {msg}", detail=tb)

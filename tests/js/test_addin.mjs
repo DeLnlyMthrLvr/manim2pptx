@@ -1,0 +1,227 @@
+// End-to-end test of the task pane against the real helper and a mocked PowerPoint.
+//   node test_addin.mjs [--shots DIR]
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import puppeteer from "puppeteer-core";
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const PORT = 8798;
+const BASE = `http://localhost:${PORT}`;
+const SHOTS = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "m2p-ui-"));
+const results = [];
+const ok = (name, cond, info = "") => { results.push([cond ? "PASS" : "FAIL", name, info]); console.log(cond ? "PASS" : "FAIL", name, info); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// a 4:3 Office-theme deck (python-pptx's default template) for the theme test
+const deckPath = path.join(HOME, "light43.pptx");
+execFileSync("python3", ["-c", `from pptx import Presentation; p=Presentation(); p.slides.add_slide(p.slide_layouts[0]); p.save(${JSON.stringify(deckPath)})`]);
+const deckB64 = fs.readFileSync(deckPath).toString("base64");
+
+const helper = spawn("python3", ["-W", "ignore", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(ROOT)})
+from m2p_helper.server import serve; serve(port=${PORT}, workers=2, http=True)`], { env: { ...process.env, M2P_HOME: HOME }, stdio: ["ignore", "pipe", "pipe"] });
+let helperLog = "";
+helper.stdout.on("data", (d) => { helperLog += d; });
+helper.stderr.on("data", (d) => { helperLog += d; });
+
+const mock = fs.readFileSync(path.join(ROOT, "tests/js/node_modules/jszip/dist/jszip.min.js"), "utf8") + "\n" +
+             fs.readFileSync(path.join(ROOT, "tests/js/mock_office.js"), "utf8");
+
+async function main() {
+  for (let i = 0; i < 120 && !helperLog.includes("helper"); i++) await sleep(250);
+  const browser = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true,
+    args: ["--no-sandbox", "--disable-gpu", "--window-size=420,900"] });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 420, height: 900 });
+    const posted = [];
+    let officeMode = "mock";
+    await page.setRequestInterception(true);
+    page.on("request", (req) => {
+      if (req.url().startsWith("https://appsforoffice.microsoft.com/")) {
+        return req.respond({ status: 200, contentType: "text/javascript", body: officeMode === "mock" ? mock : "/* no office */" });
+      }
+      if (req.method() === "POST" && req.url().endsWith("/api/jobs")) posted.push(JSON.parse(req.postData()));
+      req.continue();
+    });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+    page.on("dialog", (d) => d.accept(d.type() === "prompt" ? "test_preset" : undefined));
+    const shot = async (n) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ui_${n}.png`), fullPage: false }); };
+
+    await page.goto(`${BASE}/addin/taskpane.html`);
+    await page.evaluate((b) => { window.__ppt.deckB64 = b; }, deckB64);
+    await page.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
+    ok("helper connects", true);
+    const cards = await page.$$eval(".card", (c) => c.length);
+    ok("gallery lists every preset", cards >= 36, `${cards} cards`);
+    const thumbs = await page.$$eval(".card .thumb", (t) => t.filter((x) => x.style.backgroundImage).length);
+    ok("gallery cards have thumbnails", thumbs >= 30, `${thumbs} with images`);
+    await shot("01_gallery");
+
+    await page.type("#search", "eigen");
+    const hits = await page.$$eval(".card .title", (t) => t.map((x) => x.textContent));
+    ok("search filters", hits.length === 1 && hits[0].startsWith("Eigenvectors"), hits.join(","));
+    await page.$eval("#search", (s) => { s.value = ""; s.dispatchEvent(new Event("input")); });
+
+    // ----- open a preset, preview, change a field, insert
+    await page.evaluate(() => App.openPreset("riemann_sum"));
+    await page.waitForFunction(() => (document.querySelector("#preview-img").getAttribute("src") || "").startsWith("data:image"), { timeout: 60000 });
+    ok("form opens with a live preview", true);
+    const fields = await page.$$eval("#form .field", (f) => f.map((x) => x.dataset.name));
+    ok("form generated from the schema", ["f", "x_range", "interval", "counts", "rule"].every((n) => fields.includes(n)), fields.join(","));
+    await shot("02_form");
+    const before = await page.$eval("#preview-img", (i) => i.src.length);
+    await page.$eval('[data-name="counts"] input', (i) => { i.value = "2 6"; i.dispatchEvent(new Event("input")); });
+    await page.waitForFunction((b) => document.querySelector("#preview-img").src.length !== b, { timeout: 60000 }, before);
+    ok("changing a field refreshes the preview", true);
+    // a bad expression is reported next to its field
+    await page.$eval('[data-name="f"] input', (i) => { i.value = "sin(x"; i.dispatchEvent(new Event("input")); });
+    await page.waitForFunction(() => !document.querySelector('[data-name="f"] .error').classList.contains("hidden"), { timeout: 30000 });
+    const ferr = await page.$eval('[data-name="f"] .error', (e) => e.textContent);
+    ok("field errors appear under the field", /never closed|cannot read/.test(ferr), ferr);
+    await shot("03_field_error");
+    await page.$eval('[data-name="f"] input', (i) => { i.value = "0.3x^2 + 0.5"; i.dispatchEvent(new Event("input")); });
+    await page.waitForFunction(() => document.querySelector('[data-name="f"] .error').classList.contains("hidden"), { timeout: 30000 });
+    await page.$eval('[data-name="title"] input', (i) => { i.value = "Riemann sums"; i.dispatchEvent(new Event("input")); });
+    await sleep(400);
+    await page.click("#btn-insert");
+    await page.waitForFunction(() => /Inserted/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
+    const deck1 = await page.evaluate(() => window.__ppt.slides.map((s) => ({ id: s.id, tags: s.tags, shapes: s.shapes })));
+    ok("insert places slides in the deck", deck1.length >= 3, `${deck1.length} slides`);
+    ok("inserted slides carry the preset and values", deck1[0].tags.M2P_PRESET === "riemann_sum" &&
+       JSON.parse(deck1[0].tags.M2P_VALUES).counts.join(",") === "2,6", deck1[0].tags.M2P_VALUES);
+    ok("every inserted slide has the scene id", deck1.every((s) => s.tags.M2P_SCENE_UID === deck1[0].tags.M2P_SCENE_UID));
+    const log1 = await page.evaluate(() => window.__ppt.log);
+    ok("insert keeps source formatting", log1[0][2] === "KeepSourceFormatting", JSON.stringify(log1[0]));
+    await shot("04_inserted");
+
+    // ----- edit the selected animation through the ribbon command, then update it in place
+    await page.evaluate((id) => { window.__ppt.selected = [id]; }, deck1[1].id);
+    await page.evaluate(() => window.__actions.editSelected({ completed() {} }));
+    await page.waitForFunction(() => !document.querySelector("#editing").classList.contains("hidden"), { timeout: 30000 });
+    const counts = await page.$eval('[data-name="counts"] input', (i) => i.value);
+    const btn = await page.$eval("#btn-insert", (b) => b.textContent);
+    ok("Edit selected reopens the form with the saved values", counts === "2 6" && btn === "Update slides", `${counts} / ${btn}`);
+    await page.$eval('[data-name="counts"] input', (i) => { i.value = "3 9 27"; i.dispatchEvent(new Event("input")); });
+    await sleep(400);
+    await shot("05_editing");
+    await page.click("#btn-insert");
+    await page.waitForFunction(() => /Updated/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
+    const deck2 = await page.evaluate(() => window.__ppt.slides.map((s) => ({ id: s.id, tags: s.tags })));
+    const oldIds = new Set(deck1.map((s) => s.id));
+    ok("Update replaces the old slides", deck2.every((s) => !oldIds.has(s.id)) && deck2.length > 0,
+       `${deck1.length} -> ${deck2.length} slides`);
+    ok("updated slides hold the new values", JSON.parse(deck2[0].tags.M2P_VALUES).counts.join(",") === "3,9,27");
+
+    // ----- a second animation from a ribbon menu item, inserted after the selection
+    await page.evaluate((id) => { window.__ppt.selected = [id]; }, deck2[0].id);
+    await page.evaluate(() => window.__actions.p_unit_circle({ completed() {} }));
+    await page.waitForFunction(() => document.querySelector("#form-title").textContent === "Unit circle", { timeout: 30000 });
+    ok("ribbon menu item opens its preset", true);
+    await page.click("#btn-insert");
+    await page.waitForFunction(() => /Inserted/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
+    const deck3 = await page.evaluate(() => window.__ppt.slides.map((s) => s.tags.M2P_PRESET || null));
+    const firstUC = deck3.indexOf("unit_circle");
+    ok("new slides go after the selected animation, never inside it", firstUC === deck2.length && deck3[0] === "riemann_sum", deck3.join(","));
+
+    // ----- deck view
+    await page.click('#tabs [data-view="deck"]');
+    await page.waitForFunction(() => document.querySelectorAll("#deck-list .scene").length === 2, { timeout: 30000 });
+    ok("Deck view lists both animations", true);
+    await shot("06_deck");
+
+    // ----- theme from the presentation (4:3, light)
+    await page.click('#tabs [data-view="settings"]');
+    await page.click("#set-match");
+    await page.waitForFunction(() => /Theme read/.test(document.querySelector("#notice").textContent), { timeout: 60000 });
+    const theme = await page.evaluate(() => window.__ppt.settings["m2p.theme"]);
+    const slide = await page.evaluate(() => window.__ppt.settings["m2p.slide"]);
+    ok("theme read from the deck and saved in the document", theme && theme.background.toUpperCase() === "#FFFFFF" && theme.accents.length === 6,
+       JSON.stringify(theme));
+    ok("slide size read (4:3)", slide && slide.w === 9144000 && slide.h === 6858000, JSON.stringify(slide));
+    await shot("07_settings");
+
+    // ----- re-render all with the new theme
+    await page.click('#tabs [data-view="deck"]');
+    await page.waitForFunction(() => document.querySelectorAll("#deck-list .scene").length === 2, { timeout: 30000 });
+    const stale = await page.$$eval("#deck-list .warn", (w) => w.map((x) => x.textContent));
+    ok("Deck view flags animations drawn with an old theme", stale.some((s) => /different theme/.test(s)), stale.join(" | "));
+    posted.length = 0;
+    await page.click("#deck-update-all");
+    await page.waitForFunction(() => /Re-rendered 2 animations/.test(document.querySelector("#notice").textContent), { timeout: 240000 });
+    ok("Re-render all rebuilds every animation", true);
+    const rerSpecs = posted.filter((p) => p.options && p.options.preview === "none");
+    ok("re-render sends the deck's theme and 4:3 size", rerSpecs.length === 2 && rerSpecs.every((p) => p.theme.background === "#FFFFFF" && p.options.slide_w === 9144000),
+       JSON.stringify(rerSpecs.map((p) => [p.theme.background, p.options.slide_w])));
+    const deck4 = await page.evaluate(() => window.__ppt.slides.map((s) => s.tags.M2P_PRESET || null));
+    ok("order is kept after re-rendering", deck4[0] === "riemann_sum" && deck4.indexOf("unit_circle") > 0, deck4.join(","));
+    await shot("08_deck_after");
+
+    // ----- code view: preview + insert + save as preset
+    await page.click('#tabs [data-view="code"]');
+    await page.select("#code-template", "write_equation");
+    await page.click("#code-load");
+    await page.waitForFunction(() => document.querySelector("#code-editor").value.includes("class MyWriteEquation"), { timeout: 30000 });
+    ok("Code view loads a preset as editable source", true);
+    await page.click("#code-save");
+    await page.waitForFunction(() => /Saved test_preset.py/.test(document.querySelector("#notice").textContent), { timeout: 60000 });
+    const mine = await page.evaluate(async () => { await App.waitCatalog(); return App.catalog.presets.filter((p) => p.user).map((p) => p.id); });
+    ok("Save as preset adds it to the gallery", mine.includes("my_write_equation"), mine.join(","));
+    await page.$eval("#code-editor", (e) => { e.value = "from manim import *\nclass Dots(Scene):\n    def construct(self):\n        self.play(FadeIn(VGroup(*[Dot([i, 0, 0]) for i in range(-3, 4)])))\n"; });
+    await page.click("#code-preview");
+    await page.waitForFunction(() => (document.querySelector("#code-img").getAttribute("src") || "").startsWith("data:image"), { timeout: 60000 });
+    ok("code preview renders", true);
+    const n0 = await page.evaluate(() => window.__ppt.slides.length);
+    await page.click("#code-insert");
+    await page.waitForFunction((n) => window.__ppt.slides.length > n, { timeout: 120000 }, n0);
+    const codeTags = await page.evaluate(() => window.__ppt.slides.find((s) => s.tags.M2P_KIND === "code").tags);
+    ok("code slides embed their source", codeTags.M2P_SOURCE_GZ_B64.length > 40 && codeTags.M2P_SCENE === "Dots");
+    await page.$eval("#code-editor", (e) => { e.value = "from manim import *\nclass Broken(Scene):\n    def construct(self):\n        c = Circle()\n        self.play(Create(Circl()))\n"; });
+    await page.click("#code-preview");
+    await page.waitForFunction(() => !document.querySelector("#code-error").classList.contains("hidden"), { timeout: 60000 });
+    const cerr = await page.$eval("#code-error", (e) => e.textContent.split("\n")[0]);
+    ok("code errors name the line", /line 5: NameError/.test(cerr), cerr);
+    await shot("09_code");
+
+    // ----- remove metadata
+    await page.click('#tabs [data-view="deck"]');
+    await page.click("#deck-strip");
+    await page.waitForFunction(() => /Removed \d+ metadata/.test(document.querySelector("#notice").textContent), { timeout: 30000 });
+    const left = await page.evaluate(() => window.__ppt.slides.filter((s) => Object.keys(s.tags).some((k) => k.startsWith("M2P_"))).length);
+    ok("Remove metadata strips every tag", left === 0, `${left} slides still tagged`);
+
+    // ----- studio mode (no Office host)
+    officeMode = "none";
+    const studio = await browser.newPage();
+    await studio.setViewport({ width: 1280, height: 860 });
+    await studio.setRequestInterception(true);
+    studio.on("request", (req) => req.url().startsWith("https://appsforoffice.microsoft.com/") ?
+      req.respond({ status: 200, contentType: "text/javascript", body: "/* none */" }) : req.continue());
+    studio.on("pageerror", (e) => errors.push("studio: " + e.message));
+    await studio.goto(`${BASE}/studio`);
+    await studio.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
+    await studio.evaluate(() => App.openPreset("linear_map"));
+    await studio.waitForFunction(() => (document.querySelector("#preview-img").getAttribute("src") || "").startsWith("data:image"), { timeout: 150000 });
+    const sbtn = await studio.$eval("#btn-insert", (b) => b.textContent);
+    const deckHidden = await studio.$eval("#tab-deck", (t) => t.classList.contains("hidden"));
+    ok("studio offers a download and hides the Deck tab", sbtn === "Download .pptx" && deckHidden, sbtn);
+    if (SHOTS) await studio.screenshot({ path: path.join(SHOTS, "ui_10_studio.png") });
+    await studio.click("#btn-play");
+    await studio.waitForFunction(() => /Animation/.test(document.querySelector("#preview-info").textContent), { timeout: 90000 });
+    const anim = await studio.$eval("#preview-img", (i) => i.src.slice(0, 20));
+    ok("Play preview shows an animated image", anim.startsWith("data:image/webp") || anim.startsWith("data:image/gif"), anim);
+
+    ok("no JavaScript errors", errors.filter((e) => !/favicon|Failed to load resource/.test(e)).length === 0, errors.join(" | "));
+  } finally {
+    await browser.close();
+    helper.kill();
+  }
+  const failed = results.filter((r) => r[0] === "FAIL");
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  process.exit(failed.length ? 1 : 0);
+}
+main().catch((e) => { console.error(e); helper.kill(); console.error(helperLog.slice(-2000)); process.exit(2); });

@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manim2pptx"
+version = "0.2.0"
+description = "Manim animations as native, editable PowerPoint slides: compiler, preset library, local helper and PowerPoint add-in"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+  "manim>=0.18",
+  "python-pptx>=0.6.21",
+  "lxml",
+  "numpy",
+  "pillow",
+  "pycairo",
+  "contourpy",
+  "cryptography>=41",
+]
+
+[project.scripts]
+m2p = "m2p_helper.cli:main"
+
+[tool.setuptools]
+packages = ["manim2pptx", "m2p_presets", "m2p_helper"]
+
+[tool.setuptools.package-data]
+m2p_helper = ["web/*", "icons/*.png", "thumbs/*.jpg"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["tools/pptx-src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "I", "C4"]
+ignore = [
+  "E501",   # long lines: maths-heavy code reads better unbroken
+  "E731",   # small lambdas for curves are idiomatic here
+  "E741",   # single-letter maths names (l, I) are intentional
+  "B905",   # zip(strict=) adds noise; lengths are checked where it matters
+  "SIM108", # ternaries are not always clearer
+  "UP031",  # %-formatting is kept in LaTeX strings, where f-string braces would clash
+]
+
+[tool.ruff.lint.per-file-ignores]
+"examples/*" = ["F403", "F405"]       # Manim scenes use `from manim import *` by convention
+"tests/fixtures/*" = ["F403", "F405"]
+"tools/*" = ["E402"]                  # scripts put the repo on sys.path before importing it
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="m2p-token" content="%%M2P_TOKEN%%">
+  <title>Manim for PowerPoint</title>
+  <link rel="stylesheet" href="app.css">
+  <script>window.M2P_COMMANDS = %%M2P_COMMANDS%%;</script>
+  <!-- Office.js; outside Office (the browser studio) it loads harmlessly and reports no host -->
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+</head>
+<body>
+  <header id="top">
+    <div id="brand">
+      <div class="logo" aria-hidden="true">∫</div>
+      <div class="name">Manim</div>
+      <div id="status" role="button" tabindex="0" title="Helper status"><span class="dot"></span><span id="status-text">connecting…</span></div>
+    </div>
+    <nav id="tabs" role="tablist">
+      <button role="tab" data-view="gallery" aria-selected="true">Gallery</button>
+      <button role="tab" data-view="form" aria-selected="false" id="tab-form">Animation</button>
+      <button role="tab" data-view="code" aria-selected="false">Code</button>
+      <button role="tab" data-view="deck" aria-selected="false" id="tab-deck">Deck</button>
+      <button role="tab" data-view="settings" aria-selected="false">Settings</button>
+    </nav>
+  </header>
+  <div id="notice" class="hidden" role="status" aria-live="polite"></div>
+
+  <main>
+    <!-- ================= Gallery -->
+    <section id="view-gallery" class="view active" role="tabpanel">
+      <input id="search" type="search" placeholder="Search animations (e.g. integral, eigen, normal)…" aria-label="Search presets">
+      <div id="chips" role="toolbar" aria-label="Categories"></div>
+      <div id="gallery"></div>
+      <p class="hint" id="gallery-foot"></p>
+    </section>
+
+    <!-- ================= Form -->
+    <section id="view-form" class="view" role="tabpanel">
+      <div id="form-empty" class="sub">Pick an animation in the Gallery, or select an animated slide and press <b>Edit selected</b>.</div>
+      <div id="form-body" class="hidden">
+        <div id="form-head">
+          <button class="back" id="form-back" title="Back to gallery" aria-label="Back to gallery">←</button>
+          <div class="grow">
+            <h2 id="form-title"></h2>
+            <p class="sub" id="form-desc"></p>
+          </div>
+        </div>
+        <div id="editing" class="hint hidden"></div>
+        <div class="cols">
+          <div class="form-col">
+            <form id="form" autocomplete="off" onsubmit="return false"></form>
+            <details class="group" id="look-group" open>
+              <summary>Slides</summary>
+              <div class="fields">
+                <div class="field"><label for="opt-theme">Look</label>
+                  <select id="opt-theme">
+                    <option value="deck">Match this presentation</option>
+                    <option value="dark">Dark (3Blue1Brown)</option>
+                    <option value="light">Light</option>
+                    <option value="chalk">Chalkboard</option>
+                  </select>
+                  <div class="help" id="theme-help"></div></div>
+                <div class="field"><label for="opt-pacing">Clicks</label>
+                  <select id="opt-pacing">
+                    <option value="markers">One click per step (recommended)</option>
+                    <option value="auto">Play everything automatically</option>
+                    <option value="click">One click per animation</option>
+                  </select></div>
+              </div>
+            </details>
+          </div>
+          <div class="preview-col">
+            <div class="stage" id="stage">
+              <img id="preview-img" alt="Preview of the animation's final frame">
+              <div class="empty" id="stage-empty">Preview appears here</div>
+              <div class="overlay hidden" id="stage-busy"><div><div class="spinner"></div><span id="stage-busy-text">Rendering preview…</span></div></div>
+            </div>
+            <div class="row">
+              <button class="btn small" id="btn-play" title="Render and play the whole animation">▶ Play preview</button>
+              <span class="hint grow" id="preview-info"></span>
+            </div>
+            <div class="progress hidden" id="insert-progress"><div></div></div>
+            <div class="actions">
+              <button class="btn primary" id="btn-insert">Insert slides</button>
+              <button class="btn hidden" id="btn-insert-new">Insert as new</button>
+              <button class="btn hidden" id="btn-cancel">Cancel</button>
+            </div>
+            <div class="hint" id="insert-info">Ctrl+Enter inserts. Slides go after the selected slide.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= Code -->
+    <section id="view-code" class="view" role="tabpanel">
+      <h2>Code</h2>
+      <p class="sub">Any Manim scene, compiled to native slides. Start from a preset to keep its form when you save it as your own.</p>
+      <div class="row" style="margin-bottom:8px">
+        <select id="code-template" class="grow" aria-label="Start from"></select>
+        <button class="btn small" id="code-load">Load</button>
+      </div>
+      <textarea id="code-editor" spellcheck="false" aria-label="Scene code"></textarea>
+      <div class="row" style="margin-top:8px">
+        <label class="hint">Scene class <input id="code-scene" type="text" placeholder="auto" style="width:140px"></label>
+      </div>
+      <div class="stage" id="code-stage"><img id="code-img" alt="Code preview"><div class="empty" id="code-empty">Preview appears here</div>
+        <div class="overlay hidden" id="code-busy"><div><div class="spinner"></div>Rendering…</div></div></div>
+      <div class="progress hidden" id="code-progress"><div></div></div>
+      <div class="actions">
+        <button class="btn" id="code-preview">Preview</button>
+        <button class="btn" id="code-play">▶ Play</button>
+        <button class="btn primary" id="code-insert">Insert slides</button>
+        <button class="btn" id="code-save">Save as preset…</button>
+      </div>
+      <pre id="code-error" class="hint hidden" style="white-space:pre-wrap;color:var(--bad)"></pre>
+    </section>
+
+    <!-- ================= Deck -->
+    <section id="view-deck" class="view" role="tabpanel">
+      <h2>Animations in this presentation</h2>
+      <p class="sub" id="deck-sub">Every slide group made with Manim, in slide order.</p>
+      <div class="row">
+        <button class="btn small" id="deck-refresh">Refresh</button>
+        <button class="btn small" id="deck-update-all">Re-render all</button>
+        <span class="grow"></span>
+        <button class="btn small danger" id="deck-strip" title="Keeps the animations, removes the data that makes them editable">Remove metadata…</button>
+      </div>
+      <div class="progress hidden" id="deck-progress"><div></div></div>
+      <div id="deck-list"></div>
+    </section>
+
+    <!-- ================= Settings -->
+    <section id="view-settings" class="view" role="tabpanel">
+      <h2>Settings</h2>
+      <h3>This presentation</h3>
+      <div class="row"><button class="btn" id="set-match">Read theme from this presentation</button>
+        <label class="btn small hidden" id="set-upload-label">Read theme from a .pptx…<input type="file" id="set-upload" accept=".pptx" class="hidden"></label></div>
+      <p class="hint" id="set-theme-info"></p>
+      <h3>Defaults</h3>
+      <div class="field"><label for="set-preview">Live preview</label>
+        <select id="set-preview"><option value="still">Final frame while editing (fast)</option><option value="off">Only when I press Play</option></select></div>
+      <h3>Helper</h3>
+      <p class="hint" id="set-helper"></p>
+      <details class="group"><summary>Advanced</summary><div class="fields">
+        <div class="field"><label for="set-url">Helper address</label><input id="set-url" type="text" placeholder="same as this page">
+          <div class="help">Only needed when the add-in's pages are hosted elsewhere.</div></div>
+        <div class="field"><label for="set-token">Token</label><input id="set-token" type="text" placeholder="written into the page by the helper">
+          <div class="help">From the file ~/.manim2pptx/token</div></div>
+        <button class="btn small" id="set-save">Save</button>
+      </div></details>
+      <h3>About</h3>
+      <p class="hint">manim2pptx %%M2P_VERSION%%. Animations become native PowerPoint shapes, Morph transitions and
+        timed effects: no videos. Your own presets live in <code id="set-userdir">~/.manim2pptx/presets</code>.</p>
+    </section>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="ppt.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

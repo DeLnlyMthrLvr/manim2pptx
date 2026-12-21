@@ -1,0 +1,67 @@
+/* manim2pptx: talking to the local helper. The page is served by the helper itself, so calls are
+ * same-origin; the token is written into the page by the helper when it serves it. */
+"use strict";
+
+const API = (() => {
+  const meta = document.querySelector('meta[name="m2p-token"]');
+  let token = meta ? meta.content : "";
+  if (!token || token.startsWith("%%")) token = localStorage.getItem("m2p.token") || "";
+  const base = () => localStorage.getItem("m2p.helper") || "";        // "" = same origin
+
+  class HelperError extends Error {
+    constructor(msg, extra) { super(msg); Object.assign(this, extra || {}); }
+  }
+
+  async function call(method, path, body, { timeout = 30000 } = {}) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), timeout);
+    let res;
+    try {
+      res = await fetch(base() + path, {
+        method, signal: ctl.signal,
+        headers: { "Content-Type": "application/json", "X-M2P-Token": token },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new HelperError(e.name === "AbortError" ? "The helper did not answer in time." :
+        "Cannot reach the helper. Is it running? Start it with: m2p start", { offline: true });
+    } finally { clearTimeout(t); }
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* empty body */ }
+    if (!res.ok) throw new HelperError(data.error || `${res.status} ${res.statusText}`, { status: res.status });
+    return data;
+  }
+
+  /** Start a job and resolve with its finished state; onProgress(job) is called while it runs. */
+  async function run(spec, onProgress, { signal } = {}) {
+    let job = await call("POST", "/api/jobs", spec);
+    const t0 = Date.now();
+    while (job.state === "queued" || job.state === "running") {
+      if (signal && signal.aborted) {
+        call("DELETE", `/api/jobs/${job.id}`).catch(() => {});
+        throw new HelperError("cancelled", { cancelled: true });
+      }
+      if (onProgress) onProgress(job);
+      await new Promise((r) => setTimeout(r, Date.now() - t0 < 3000 ? 200 : 450));
+      job = await call("GET", `/api/jobs/${job.id}`);
+    }
+    if (onProgress) onProgress(job);
+    if (job.state === "error") throw new HelperError(job.error.message, { field: job.error.field, errors: job.error.errors, detail: job.error.detail });
+    if (job.state === "cancelled") throw new HelperError("cancelled", { cancelled: true });
+    return job;
+  }
+
+  const pptx = (jobId) => call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 120000 });
+
+  return {
+    HelperError, call, run, pptx,
+    health: () => call("GET", "/api/health", undefined, { timeout: 4000 }),
+    presets: () => call("GET", "/api/presets"),
+    validate: (preset, values) => call("POST", "/api/validate", { preset, values }),
+    theme: (pptx_b64) => call("POST", "/api/theme", { pptx_b64 }, { timeout: 120000 }),
+    source: (id) => call("GET", `/api/source/${id}`),
+    savePreset: (name, source) => call("POST", "/api/user-presets", { name, source }),
+    hasToken: () => !!token,
+    setToken: (t) => { token = t; localStorage.setItem("m2p.token", t); },
+  };
+})();

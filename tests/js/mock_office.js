@@ -1,0 +1,116 @@
+/* A small, faithful-enough mock of Office.js for PowerPoint, used by the UI tests.
+ * insertSlidesFromBase64 really parses the .pptx (JSZip) and keeps each slide's tags, so the
+ * add-in's metadata round trip (insert -> read tags -> edit -> replace) is tested on real files. */
+(() => {
+  const NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null };
+  window.__actions = {};
+
+  async function parsePptx(b64) {
+    const zip = await JSZip.loadAsync(b64, { base64: true });
+    const xml = async (p) => new DOMParser().parseFromString(await zip.file(p).async("string"), "application/xml");
+    const rels = async (p) => {
+      const d = p.split("/"); const f = d.pop(); const rp = [...d, "_rels", f + ".rels"].join("/");
+      if (!zip.file(rp)) return [];
+      const doc = await xml(rp);
+      return [...doc.getElementsByTagName("Relationship")].map((r) => ({ id: r.getAttribute("Id"), type: r.getAttribute("Type"),
+        target: new URL(r.getAttribute("Target"), "http://x/" + d.join("/") + "/").pathname.slice(1) }));
+    };
+    const pres = await xml("ppt/presentation.xml");
+    const prels = await rels("ppt/presentation.xml");
+    const out = [];
+    for (const sid of pres.getElementsByTagNameNS(NS_P, "sldId")) {
+      const rid = sid.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+      const part = prels.find((r) => r.id === rid).target;
+      const tags = {};
+      for (const r of await rels(part)) {
+        if (r.type.endsWith("/tags")) {
+          const t = await xml(r.target);
+          for (const tg of t.getElementsByTagNameNS(NS_P, "tag")) tags[tg.getAttribute("name")] = tg.getAttribute("val");
+        }
+      }
+      const doc = await xml(part);
+      out.push({ tags, shapes: doc.getElementsByTagNameNS(NS_P, "sp").length + doc.getElementsByTagNameNS(NS_P, "pic").length,
+                 hasTiming: doc.getElementsByTagNameNS(NS_P, "timing").length > 0 });
+    }
+    return out;
+  }
+
+  function slideProxy(s, queue) {
+    return {
+      get id() { return s.id; },
+      tags: {
+        load() {},
+        get items() { return Object.entries(s.tags).map(([key, value]) => ({ key, value })); },
+        delete(key) { queue.push(() => { delete s.tags[key]; }); },
+        add(key, value) { queue.push(() => { s.tags[key.toUpperCase()] = value; }); },
+      },
+      delete() { queue.push(() => { state.slides = state.slides.filter((x) => x !== s); state.log.push(["delete", s.id]); }); },
+    };
+  }
+
+  function collection(getItems) {
+    return { load() {}, get items() { return getItems(); } };
+  }
+
+  window.PowerPoint = {
+    InsertSlideFormatting: { keepSourceFormatting: "KeepSourceFormatting", useDestinationTheme: "UseDestinationTheme" },
+    run: async (cb) => {
+      const queue = [];
+      const ctx = {
+        presentation: {
+          slides: Object.assign(collection(() => state.slides.map((s) => slideProxy(s, queue))), {
+            getItem: (id) => { const s = state.slides.find((x) => x.id === id); if (!s) throw new Error("ItemNotFound " + id); return slideProxy(s, queue); },
+          }),
+          getSelectedSlides: () => collection(() => state.selected.map((id) => state.slides.find((s) => s.id === id)).filter(Boolean)
+            .map((s) => slideProxy(s, queue))),
+          setSelectedSlides: (ids) => queue.push(() => { state.selected = [...ids]; }),
+          insertSlidesFromBase64: (b64, opts) => queue.push(async () => {
+            const parsed = await parsePptx(b64);
+            const fresh = parsed.map((p) => ({ id: `${state.nextId++}#`, tags: p.tags, shapes: p.shapes, hasTiming: p.hasTiming }));
+            let at = state.slides.length;
+            if (opts && opts.targetSlideId) {
+              const i = state.slides.findIndex((s) => s.id === opts.targetSlideId);
+              if (i < 0) throw new Error("target slide not found");
+              at = i + 1;
+            }
+            state.slides.splice(at, 0, ...fresh);
+            state.log.push(["insert", fresh.length, opts && opts.formatting, opts && opts.targetSlideId]);
+          }),
+        },
+        sync: async () => { while (queue.length) await queue.shift()(); },
+      };
+      const r = await cb(ctx);
+      await ctx.sync();
+      return r;
+    },
+  };
+
+  window.Office = {
+    HostType: { PowerPoint: "PowerPoint" },
+    FileType: { Compressed: "compressed" },
+    AsyncResultStatus: { Succeeded: "succeeded", Failed: "failed" },
+    onReady: () => Promise.resolve({ host: "PowerPoint", platform: "PC" }),
+    actions: { associate: (name, fn) => { window.__actions[name] = fn; } },
+    addin: { showAsTaskpane: () => Promise.resolve() },
+    context: {
+      requirements: { isSetSupported: (set, v) => set === "PowerPointApi" && Number(v) <= 1.5 },
+      officeTheme: { bodyBackgroundColor: "#ffffff" },
+      document: {
+        settings: {
+          get: (k) => (k in state.settings ? state.settings[k] : null),
+          set: (k, v) => { state.settings[k] = v; },
+          saveAsync: (cb) => cb && cb({ status: "succeeded" }),
+        },
+        getFileAsync: (type, opts, cb) => {
+          const bytes = Uint8Array.from(atob(state.deckB64), (c) => c.charCodeAt(0));
+          const size = opts.sliceSize, n = Math.ceil(bytes.length / size);
+          cb({ status: "succeeded", value: {
+            sliceCount: n, size: bytes.length, closeAsync: () => {},
+            getSliceAsync: (i, done) => setTimeout(() => done({ status: "succeeded", value: { data: Array.from(bytes.subarray(i * size, (i + 1) * size)) } }), 1),
+          } });
+        },
+      },
+    },
+  };
+})();
