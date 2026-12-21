@@ -129,56 +129,88 @@ async function main() {
     const firstUC = deck3.indexOf("unit_circle");
     ok("new slides go after the selected animation, never inside it", firstUC === deck2.length && deck3[0] === "riemann_sum", deck3.join(","));
 
-    // ----- Slide tab: the animation in view, as code, following the selection
+    // ----- Live code tab: the code behind the slide in view, following the selection
     const tagsOf = () => page.evaluate(() => window.__ppt.slides.map((s) => ({ id: s.id, tags: s.tags })));
     const sceneSlides = (all, uid) => all.filter((s) => s.tags.M2P_SCENE_UID === uid);
+    const editor = () => page.$eval("#slide-editor", (e) => e.value);
+    const select = (id) => page.evaluate((x) => window.__ppt.select([x]), id);
     let all = await tagsOf();
     const rUid = all[0].tags.M2P_SCENE_UID, uUid = all[firstUC].tags.M2P_SCENE_UID;
     const rIdsBefore = sceneSlides(all, rUid).map((s) => s.id).join();
+    const rSlides = sceneSlides(all, rUid);
+    ok("every slide of an animation knows the line of code behind it", rSlides.slice(1).every((s) => Number(s.tags.M2P_LINE) > 0),
+       rSlides.map((s) => s.tags.M2P_LINE).join(","));
     await page.click('#tabs [data-view="slide"]');
-    await page.evaluate((id) => window.__ppt.select([id]), sceneSlides(all, rUid)[1].id);
-    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("class RiemannSum("), { timeout: 30000 });
-    const rCode = await page.$eval("#slide-editor", (e) => e.value);
-    ok("Slide tab shows the active slide's animation as code, with its values", /'counts': \[3(\.0)?, 9(\.0)?, 27(\.0)?\]/.test(rCode), rCode.slice(0, 80));
-    const where = await page.$eval("#slide-where", (e) => e.textContent);
-    ok("Slide tab says where you are in the animation", /step 2 of/.test(where), where);
+    await select(rSlides[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("self.play(Create(ax)"), { timeout: 30000 });
+    let code = await editor();
+    ok("Live code shows only the code behind the slide in view", !code.includes("class RiemannSum") && code.split("\n").length < 15,
+       `${code.split("\n").length} lines`);
+    const vals = await page.$eval("#slide-values", (e) => e.value);
+    ok("the animation's values sit above it", /'counts': \[3(\.0)?, 9(\.0)?, 27(\.0)?\]/.test(vals), vals.slice(0, 60));
+    await select(rSlides[rSlides.length - 1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("rects(n)"), { timeout: 30000 });
+    ok("moving to a later slide shows that step's code (a loop body)", true);
+    await page.click("#slide-mode");
+    ok("All code shows the whole animation", (await editor()).includes("class RiemannSum("));
+    await page.click("#slide-mode");
+    ok("and back to this slide", !(await editor()).includes("class RiemannSum("));
     const uSlides = sceneSlides(all, uUid);
-    await page.evaluate((id) => window.__ppt.select([id]), uSlides[1].id);
-    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("class UnitCircle("), { timeout: 30000 });
-    ok("Slide tab follows the selection to another animation", true);
-    await page.$eval("#slide-editor", (e) => { e.value = e.value.replace(/'turns': [0-9.]+/, "'turns': 0.5"); e.dispatchEvent(new Event("input")); });
+    await select(uSlides[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-values").value.includes("'turns'"), { timeout: 30000 });
+    ok("Live code follows the selection to another animation", !(await editor()).includes("class UnitCircle"));
+    await page.$eval("#slide-values", (e) => { e.value = e.value.replace(/'turns': [0-9.]+/, "'turns': 0.5"); e.dispatchEvent(new Event("input")); });
     const dirtyTab = await page.$eval("#tab-slide", (e) => e.textContent);
-    ok("unsaved edits mark the tab and enable Update", dirtyTab === "Slide •" && !(await page.$eval("#slide-update", (b) => b.disabled)), dirtyTab);
-    await page.evaluate((id) => window.__ppt.select([id]), sceneSlides(all, rUid)[0].id);
+    ok("unsaved edits mark the tab and enable Update", dirtyTab === "Live code •" && !(await page.$eval("#slide-update", (b) => b.disabled)), dirtyTab);
+    await select(rSlides[0].id);
     await page.waitForFunction(() => !document.querySelector("#slide-moved").classList.contains("hidden"), { timeout: 30000 });
-    const kept = await page.$eval("#slide-editor", (e) => e.value.includes("'turns': 0.5"));
-    ok("moving away with unsaved edits keeps them and warns", kept);
-    await page.evaluate((id) => window.__ppt.select([id]), uSlides[1].id);
+    ok("moving away with unsaved edits keeps them and warns", (await page.$eval("#slide-values", (e) => e.value)).includes("'turns': 0.5"));
+    await select(uSlides[1].id);
     await page.waitForFunction(() => document.querySelector("#slide-moved").classList.contains("hidden"), { timeout: 30000 });
-    await shot("05b_slide_code");
+    await shot("05b_live_code");
     await page.keyboard.down("Control"); await page.keyboard.press("Enter"); await page.keyboard.up("Control");
     await page.waitForFunction(() => /Updated/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
     all = await tagsOf();
     const oldUC = new Set(uSlides.map((s) => s.id));
-    const nuHead = all.find((s) => s.tags.M2P_NAME === "Unit circle");
+    let nuHead = all.find((s) => s.tags.M2P_NAME === "Unit circle");
     ok("Update (Ctrl+Enter) replaces only that animation's slides",
        all.every((s) => !oldUC.has(s.id)) && sceneSlides(all, rUid).map((s) => s.id).join() === rIdsBefore && !!nuHead);
     ok("updated slides are code, carrying the edited values", nuHead && nuHead.tags.M2P_KIND === "code" && JSON.parse(nuHead.tags.M2P_VALUES).turns === 0.5,
        nuHead && nuHead.tags.M2P_VALUES);
-    const nuSlides = sceneSlides(all, nuHead.tags.M2P_SCENE_UID);
+    let nuSlides = sceneSlides(all, nuHead.tags.M2P_SCENE_UID);
     const sel = await page.evaluate(() => window.__ppt.selected);
-    ok("after Update you stay on the same step of the animation", sel[0] === nuSlides[Math.min(1, nuSlides.length - 1)].id, JSON.stringify(sel));
-    await page.waitForFunction(() => !/•/.test(document.querySelector("#tab-slide").textContent) && document.querySelector("#slide-editor").value.includes("'turns': 0.5"), { timeout: 30000 });
-    ok("the panel reloads the new slides' code, with nothing unsaved", true);
-    await page.$eval("#slide-editor", (e) => { e.value = e.value.replace("def build(self):", "def build(self):\n        undefined_name()"); e.dispatchEvent(new Event("input")); });
+    ok("after Update you stay on the same slide of the animation", sel[0] === nuSlides[Math.min(1, nuSlides.length - 1)].id, JSON.stringify(sel));
+    await page.waitForFunction(() => !/•/.test(document.querySelector("#tab-slide").textContent) &&
+      document.querySelector("#slide-values").value.includes("'turns': 0.5") && !document.querySelector("#slide-editor").value.includes("class UnitCircle"), { timeout: 30000 });
+    ok("after Update the tab shows the new slides' code, per slide, with nothing unsaved", true);
+    await page.$eval("#slide-editor", (e) => { e.value = "undefined_name()\n" + e.value; e.dispatchEvent(new Event("input")); });
     await page.click("#slide-update");
     await page.waitForFunction(() => !document.querySelector("#slide-error").classList.contains("hidden"), { timeout: 60000 });
     const serr = await page.$eval("#slide-error", (e) => e.textContent.split("\n")[0]);
-    ok("code errors in the Slide tab name the line, and change nothing", /line \d+: NameError/.test(serr) && (await tagsOf()).length === all.length, serr);
+    ok("code errors name the line, and change nothing", /line \d+: NameError/.test(serr) && (await tagsOf()).length === all.length, serr);
     await page.click("#slide-revert");
-    await page.evaluate(() => window.__ppt.select([]));
+
+    // ----- VS Code link: the animation as a file; saving it updates the slides
+    await page.click("#slide-vscode");
+    await page.waitForFunction(() => window.App.sv.link && !document.querySelector("#slide-link").classList.contains("hidden"), { timeout: 30000 });
+    const link = await page.evaluate(() => window.App.sv.link);
+    const fileText = fs.readFileSync(link.path, "utf8");
+    ok("VS Code gets the animation as a file in the live folder", fileText.includes("class UnitCircle(") && link.path.startsWith(path.join(HOME, "live")), link.path);
+    ok("the live folder is a VS Code workspace with the right Python and a note for Claude",
+       fs.existsSync(path.join(HOME, "live/.vscode/settings.json")) && fs.existsSync(path.join(HOME, "live/CLAUDE.md")));
+    ok("while linked, the panel shows the code read-only", await page.$eval("#slide-editor", (e) => e.readOnly));
+    await shot("05c_vscode_link");
+    fs.writeFileSync(link.path, fileText.replace(/'turns': [0-9.]+/, "'turns': 0.75")); // what a save in VS Code does
+    await page.waitForFunction(() => /Updated/.test(document.querySelector("#notice").textContent) &&
+      window.__ppt.slides.some((s) => s.tags.M2P_VALUES && JSON.parse(s.tags.M2P_VALUES).turns === 0.75), { timeout: 120000 });
+    ok("saving the file in VS Code updates the slides", true);
+    await page.waitForFunction(() => window.App.sv.scene && window.App.sv.uid && window.App.sv.link, { timeout: 30000 });
+    ok("the link stays on after the update", await page.$eval("#slide-link", (e) => !e.classList.contains("hidden")));
+    await page.click("#slide-unlink");
+    ok("Stop unlinks and makes the panel editable again", !(await page.$eval("#slide-editor", (e) => e.readOnly)));
+    await select("no-such-slide");
     await page.waitForFunction(() => !document.querySelector("#slide-empty").classList.contains("hidden"), { timeout: 30000 });
-    ok("with nothing selected the Slide tab offers to add an animation", true);
+    ok("a slide without an animation shows the empty state", true);
 
     // ----- deck view
     await page.click('#tabs [data-view="deck"]');

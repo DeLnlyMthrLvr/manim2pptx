@@ -932,6 +932,8 @@ def compile_scene(
             lead = "click" if opts.pacing == "click" else "auto"
         start = play.frames[0]
         base_tags = {"M2P_PLAY": str(play.index), "M2P_ANIMS": ",".join(play.animations)}
+        if play.line:
+            base_tags["M2P_LINE"] = str(play.line)  # lets the add-in show the code behind this slide
         if strategy == "morph":
             rm = res_map(play.frames, frame)
             if opts.shims and not _same(current, start):

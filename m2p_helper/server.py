@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .live import LiveFolder
 from .sources import preset_source, scene_source
 
 ADDIN_DIR = Path(__file__).resolve().parent / "web"
@@ -75,6 +76,7 @@ class Helper:
         self.presets = m2p_presets
         m2p_presets.load_user_presets()
         self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
+        self.live = LiveFolder(CONF / "live")
         self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
             self.config.get("origins", [])
         )
@@ -297,6 +299,11 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/source/([a-z0-9_]+)", p)
         if m:
             return self._json(200, {"source": preset_source(H.presets, m.group(1))})
+        if p == "/api/live/file":
+            try:
+                return self._json(200, H.live.state(H.live.resolve(q.get("file", [""])[0])))
+            except (ValueError, OSError) as e:
+                return self._err(404, str(e))
         if p == "/api/user-presets":
             d = H.presets.USER_DIR
             files = sorted(x.name for x in d.glob("*.py")) if d.is_dir() else []
@@ -315,6 +322,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(404, "unknown preset")
             _, errors = H.presets.validate_all(cls.full_schema(), body.get("values") or {})
             return self._json(200, {"errors": errors})
+        if p == "/api/live/open":
+            # write the animation's code to the live folder; open it in VS Code at the slide's line
+            name, uid = str(body.get("name") or "animation"), str(body.get("uid") or "x")
+            f = H.live.write(name, uid, str(body.get("source", "")))
+            line = int(body.get("line") or 1)
+            opened = H.live.open_in_vscode(f, line) if body.get("open", True) else False
+            state = {**H.live.state(f), "opened": opened, "folder": str(H.live.root)}
+            return self._json(200, {**state, "url": f"vscode://file/{f.as_posix()}:{line}"})
         if p == "/api/scene-source":
             try:
                 return self._json(200, scene_source(H.presets, body.get("preset", ""), body.get("values") or {}))

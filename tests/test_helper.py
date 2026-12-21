@@ -145,3 +145,48 @@ def test_scene_code_renders_with_its_values():
     out = _run({"kind": "code", "source": r["source"], "scene": r["scene"], "options": {"preview": "still"}})
     assert out["values"]["title"] == "Slide title"
     assert out["report"]["slides"] >= 1
+
+
+def test_slides_point_at_their_code_line():
+    import base64
+
+    from pptx import Presentation
+
+    from m2p_helper.sources import scene_source
+
+    out = _run(
+        {"kind": "preset", "preset": "riemann_sum", "values": {"counts": [2, 6]}, "options": {"preview": "none"}}
+    )
+    source = scene_source(m2p_presets, "riemann_sum", out["values"])["source"].splitlines()
+    prs = Presentation(io.BytesIO(base64.b64decode(out["pptx_b64"])))
+    lines = []
+    for slide in prs.slides:
+        for r in slide.part.rels.values():
+            if r.reltype.endswith("/tags"):
+                m = re.search(rb'name="M2P_LINE" val="(\d+)"', r.target_part.blob)
+                if m:
+                    lines.append(int(m.group(1)))
+    assert lines, "no slide carries M2P_LINE"
+    assert all("self.play(" in source[n - 1] for n in lines)  # the panel's code and the slides agree
+
+
+def test_live_folder(tmp_path):
+    import json
+
+    from m2p_helper.live import LiveFolder
+
+    live = LiveFolder(tmp_path / "live")
+    f = live.write("Unit circle", "abc123xyz", "print(1)\n")
+    assert f.name == "unit_circle_abc123xy.py" and f.read_text() == "print(1)\n"
+    st = live.state(f)
+    assert st["source"] == "print(1)\n" and st["mtime"] > 0
+    settings = json.loads((tmp_path / "live/.vscode/settings.json").read_text())
+    assert settings["python.defaultInterpreterPath"] == sys.executable
+    assert (tmp_path / "live/CLAUDE.md").exists()
+    (tmp_path / "live/.vscode/settings.json").write_text('{"python.defaultInterpreterPath": "/mine"}')
+    live.ensure()  # never overwrites your own settings
+    assert "/mine" in (tmp_path / "live/.vscode/settings.json").read_text()
+    for bad in ("../x.py", "/etc/passwd", "notes.txt"):
+        with pytest.raises(ValueError):
+            live.resolve(bad)
+    assert live.resolve(f.name) == f.resolve()

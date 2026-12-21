@@ -3,6 +3,7 @@
 m2p setup        certificate + trust, add-in registration, start at login (asks before each step)
 m2p serve        run the helper in the foreground (what the login item runs)
 m2p status       is it running, is it trusted, is the add-in registered
+m2p restart      restart the background helper, e.g. after `git pull`
 m2p manifest     write the add-in manifest (for Upload My Add-in, or a shared catalog)
 m2p open         open the studio (the add-in UI in a browser, downloads .pptx files)
 m2p uninstall    undo everything setup did
@@ -327,6 +328,18 @@ def cmd_serve(a):
     serve(port=a.port, workers=a.workers, http=a.http)
 
 
+def cmd_restart(a):
+    """Restart the background helper, e.g. after `git pull`, so it runs the new code."""
+    if OS == "mac" and autostart_paths().exists():
+        r = run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.manim2pptx.helper"], check=False)
+    elif OS == "linux" and autostart_paths().exists():
+        r = run(["systemctl", "--user", "restart", "manim2pptx.service"], check=False)
+    else:
+        say("No login item to restart. On Windows, sign out and in again, or stop the helper and run 'm2p serve'.")
+        return
+    say("Restarted. 'm2p status' shows the version it runs." if r.returncode == 0 else "Could not restart it (see above).")
+
+
 def cmd_status(a):
     from . import certs
 
@@ -394,6 +407,7 @@ def main(argv=None):
         ("setup", cmd_setup, "install certificate, add-in and login item"),
         ("serve", cmd_serve, "run the helper in the foreground"),
         ("status", cmd_status, "check the installation"),
+        ("restart", cmd_restart, "restart the background helper (after updating)"),
         ("manifest", cmd_manifest, "write the add-in manifest"),
         ("open", cmd_open, "open the studio in a browser"),
         ("uninstall", cmd_uninstall, "undo setup"),

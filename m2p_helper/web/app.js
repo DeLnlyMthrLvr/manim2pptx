@@ -29,7 +29,8 @@ const STAGES = { queued: "Waiting for a worker…", starting: "Starting…", pre
 const App = {
   catalog: null, byId: {}, preset: null, values: {}, errors: {}, editing: null,
   studio: false, deckTheme: null, slide: null, previewCtl: null, busy: false,
-  sv: { uid: null, scene: null, original: "", sceneName: null, keep: 0, selKey: null, syncing: false },
+  sv: { uid: null, scene: null, original: "", sceneName: null, keep: 0, selKey: null, syncing: false,
+        mode: "step", edits: new Map(), allText: null, region: null, link: null },
 
   // ------------------------------------------------------------------ start-up
   async init() {
@@ -504,34 +505,68 @@ const App = {
     } catch (e) { this.notice(esc(e.message), "bad"); }
   },
 
-  // ------------------------------------------------------------------ slide: the animation in view, as code
+  // ------------------------------------------------------------------ live code: the slide in view, as code
+  // The code is split into regions: the values (PARAMS) and the step behind the slide in view (the lines
+  // between the click points around it). Edits are kept per region of the code as it was loaded, so moving
+  // between slides of one animation keeps them; Update puts the whole file back together.
   bindSlide() {
-    const ed = $("#slide-editor");
-    ed.addEventListener("input", () => this.slideDirty());
-    ed.addEventListener("keydown", (e) => {
-      if (e.key === "Tab") { e.preventDefault(); ed.setRangeText("    ", ed.selectionStart, ed.selectionEnd, "end"); this.slideDirty(); }
+    const ed = $("#slide-editor"), vals = $("#slide-values");
+    const tab = (e, box) => {
+      if (e.key === "Tab") { e.preventDefault(); box.setRangeText("    ", box.selectionStart, box.selectionEnd, "end"); box.dispatchEvent(new Event("input")); }
+    };
+    ed.addEventListener("keydown", (e) => tab(e, ed));
+    vals.addEventListener("keydown", (e) => tab(e, vals));
+    ed.addEventListener("input", () => {
+      if (this.sv.mode === "all") this.sv.allText = ed.value;
+      else if (this.sv.region) this.sv.edits.set(this.sv.region.key, ed.value);
+      this.slideDirty();
     });
+    vals.addEventListener("input", () => { this.sv.edits.set("values", vals.value); this.slideDirty(); });
     $$("#slide-empty [data-go]").forEach((b) => { b.onclick = () => this.show(b.dataset.go); });
     $("#slide-update").onclick = () => this.updateSlide();
     $("#slide-preview").onclick = () => this.previewSlide();
-    $("#slide-revert").onclick = () => { ed.value = this.sv.original; this.slideDirty(); };
-    $("#slide-follow").onclick = () => { ed.value = this.sv.original; this.slideDirty(); this.sv.selKey = null; this.syncSlide(); };
+    $("#slide-revert").onclick = () => this.revertSlide();
+    $("#slide-follow").onclick = () => { this.revertSlide(); this.sv.selKey = null; this.syncSlide(); };
     $("#slide-form").onclick = () => this.sv.scene && this.editScene(this.sv.scene);
+    $("#slide-mode").onclick = () => this.toggleCodeMode();
+    $("#slide-vscode").onclick = () => this.linkVSCode();
+    $("#slide-unlink").onclick = () => this.unlinkVSCode();
   },
-  /** Follow the slide in view: Office's selection event, plus a slow poll while the Slide tab shows. */
+  /** Follow the slide in view: Office's selection event, plus a slow poll while the tab shows. */
   trackSelection() {
     let t = null;
-    const later = () => { clearTimeout(t); t = setTimeout(() => this.view === "slide" && this.syncSlide(), 150); };
+    const later = () => { clearTimeout(t); t = setTimeout(() => (this.view === "slide" || this.sv.link) && this.syncSlide(), 150); };
     PPT.onSelectionChanged(later);
-    setInterval(() => { if (this.view === "slide" && !document.hidden) this.syncSlide(); }, 2000);
+    setInterval(() => { if ((this.view === "slide" || this.sv.link) && !document.hidden) this.syncSlide(); }, 2000);
   },
-  isDirty() { return $("#slide-editor").value !== this.sv.original; },
+  /** The animation's whole code: VS Code's or the All code text if set, else the loaded code with region edits. */
+  fullSource() {
+    const sv = this.sv;
+    if (sv.allText !== null) return sv.allText;
+    const lines = sv.original.split("\n");
+    const regions = [];
+    sv.edits.forEach((text, key) => {
+      const r = key === "values" ? paramsRegion(lines) : parseKey(key);
+      if (r) regions.push({ ...r, text });
+    });
+    regions.sort((a, b) => b.start - a.start).forEach((r) => {
+      lines.splice(r.start, r.end - r.start, ...reindent(r.text, indentOf(lines, r.start, r.end)).split("\n"));
+    });
+    return lines.join("\n");
+  },
+  isDirty() { return !!this.sv.scene && this.fullSource() !== this.sv.original; },
   slideDirty() {
     const dirty = this.isDirty();
     $("#slide-update").disabled = !dirty || this.busy;
-    $("#slide-revert").disabled = !dirty;
-    $("#tab-slide").textContent = dirty ? "Slide •" : "Slide";
+    $("#slide-revert").disabled = !dirty || !!this.sv.link;
+    $("#tab-slide").textContent = dirty ? "Live code •" : "Live code";
     if (!dirty) $("#slide-moved").classList.add("hidden");
+  },
+  revertSlide() {
+    Object.assign(this.sv, { edits: new Map(), allText: null, mode: "step" });
+    $("#slide-error").classList.add("hidden");
+    this.renderSlideCode();
+    this.slideDirty();
   },
   async syncSlide() {
     if (!this.inPPT || this.sv.syncing || this.busy) return;
@@ -542,23 +577,22 @@ const App = {
       if (key === this.sv.selKey) return;
       this.sv.selKey = key;
       const current = scenes.find((s) => s.uid === this.sv.uid);
-      if (this.isDirty() && this.sv.uid && !current) { $("#slide-moved").classList.remove("hidden"); return; }
+      if (this.isDirty() && !current && !this.sv.link) { $("#slide-moved").classList.remove("hidden"); return; }
       $("#slide-moved").classList.add("hidden");
       if (!scenes.length) return this.showSlideEmpty(ids.length ? "This slide has no Manim animation." : null);
       const sc = current || scenes[0];
       this.renderSlidePick(scenes, sc);
-      const pos = sc.slides.findIndex((x) => ids.includes(x.id));
-      this.sv.keep = Math.max(0, pos);
+      this.sv.keep = Math.max(0, sc.slides.findIndex((x) => ids.includes(x.id)));
       if (sc.uid !== this.sv.uid) await this.loadSlideScene(sc);
-      else this.sv.scene = sc;
+      else { this.sv.scene = sc; this.renderSlideCode(); }
       this.setSlideWhere(sc);
+      if (this.sv.link && $("#slide-followvs").checked) this.followInVSCode();
     } catch (e) {
       this.notice("Could not read the selection: " + esc(e.message), "bad");
     } finally { this.sv.syncing = false; }
   },
   showSlideEmpty(text) {
-    Object.assign(this.sv, { uid: null, scene: null, original: "" });
-    $("#slide-editor").value = "";
+    Object.assign(this.sv, { uid: null, scene: null, original: "", edits: new Map(), allText: null, region: null });
     this.slideDirty();
     $("#slide-body").classList.add("hidden");
     $("#slide-empty").classList.remove("hidden");
@@ -583,19 +617,20 @@ const App = {
     const n = sc.slides.length;
     const from = sc.kind === "preset" ? `from the ${(this.byId[sc.preset] || {}).name || sc.preset} preset` : "from code";
     $("#slide-where").textContent = `${n === 1 ? "Slide " + sc.first : `Slides ${sc.first}–${sc.last}`} · ${from}` +
-      (n > 1 ? ` · you are on step ${this.sv.keep + 1} of ${n}` : "");
+      (n > 1 ? ` · slide ${this.sv.keep + 1} of ${n}` : "");
   },
   async loadSlideScene(sc) {
-    Object.assign(this.sv, { uid: sc.uid, scene: sc });
+    const carry = this.sv.linkCarry; // an Update from VS Code: the new slides keep the same file
+    Object.assign(this.sv, { uid: sc.uid, scene: sc, edits: new Map(), allText: null, mode: "step", linkCarry: false });
+    if (this.sv.link && !carry && !$("#slide-followvs").checked) this.unlinkVSCode();
     $("#slide-empty").classList.add("hidden");
     $("#slide-body").classList.remove("hidden");
     $("#slide-error").classList.add("hidden");
     $("#slide-stage").classList.add("hidden");
     $("#slide-name").textContent = sc.values.title || sc.name;
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
-    const ed = $("#slide-editor");
-    ed.value = "# Loading this animation's code…";
-    ed.disabled = true;
+    this.sv.original = "";
+    $("#slide-editor").value = "# Loading this animation's code…";
     try {
       if (sc.kind === "preset") {
         await this.waitCatalog();
@@ -607,19 +642,75 @@ const App = {
         this.sv.sceneName = sc.scene || null;
         if (!this.sv.original) throw new Error("This animation has no code stored in it (its metadata was removed).");
       }
-      ed.value = this.sv.original;
-      ed.disabled = false;
     } catch (e) {
-      this.sv.original = "";
-      ed.value = "";
       $("#slide-error").textContent = e.message;
       $("#slide-error").classList.remove("hidden");
     }
+    this.renderSlideCode();
+    this.slideDirty();
+  },
+  /** The line of code behind the slide in view (a slide without one, like the opening state, uses the next). */
+  activeLine() {
+    const sl = (this.sv.scene || { slides: [] }).slides;
+    for (let i = this.sv.keep; i < sl.length; i++) if (sl[i].line) return sl[i].line;
+    for (let i = this.sv.keep; i >= 0; i--) if (sl[i] && sl[i].line) return sl[i].line;
+    return 0;
+  },
+  renderSlideCode() {
+    const sv = this.sv, ed = $("#slide-editor"), vals = $("#slide-values");
+    const lines = sv.original.split("\n");
+    const linked = !!sv.link;
+    ed.readOnly = vals.readOnly = linked;
+    // values: the PARAMS block, if the code has one
+    const pr = sv.allText === null ? paramsRegion(lines) : null;
+    $("#slide-values-box").classList.toggle("hidden", !pr);
+    if (pr) vals.value = sv.edits.has("values") ? sv.edits.get("values") : dedent(lines.slice(pr.start, pr.end));
+    // the step behind the slide in view, unless whole-file view is on or the code no longer maps
+    const line = this.activeLine();
+    const others = [...new Set((sv.scene ? sv.scene.slides : []).map((x) => x.line).filter((x) => x && x !== line))];
+    sv.region = sv.allText === null && sv.mode === "step" ? stepRegion(lines, line, others) : null;
+    if (sv.region) {
+      const clash = [...sv.edits.keys()].filter((k) => k !== "values").map(parseKey)
+        .some((r) => r && r.start < sv.region.end && sv.region.start < r.end && !(r.start === sv.region.start && r.end === sv.region.end));
+      if (clash) { // edits elsewhere overlap this slide's lines: show the whole file instead of risking a bad splice
+        sv.allText = this.fullSource();
+        sv.edits = new Map();
+        sv.region = null;
+      }
+    }
+    const modeBtn = $("#slide-mode");
+    if (sv.region) {
+      sv.region.key = `${sv.region.start}:${sv.region.end}`;
+      ed.value = sv.edits.has(sv.region.key) ? sv.edits.get(sv.region.key) : dedent(lines.slice(sv.region.start, sv.region.end));
+      $("#slide-step").textContent = `The code behind this slide · lines ${sv.region.start + 1}–${sv.region.end}`;
+      modeBtn.textContent = "All code";
+      modeBtn.disabled = false;
+    } else {
+      sv.mode = "all";
+      ed.value = this.fullSource();
+      $("#slide-step").textContent = linked ? "All code (as saved in VS Code)" : "All code";
+      modeBtn.textContent = "This slide";
+      // back to one slide only while the code still lines up with the slides (no whole-file edits yet)
+      modeBtn.disabled = (sv.allText !== null && sv.allText !== sv.original) || !stepRegion(lines, line, others);
+    }
+  },
+  toggleCodeMode() {
+    const sv = this.sv;
+    if (sv.mode === "step") {
+      sv.allText = this.fullSource(); // region edits fold into the whole file
+      sv.edits = new Map();
+      sv.mode = "all";
+    } else {
+      if (sv.allText !== null && sv.allText !== sv.original) return;
+      sv.allText = null;
+      sv.mode = "step";
+    }
+    this.renderSlideCode();
     this.slideDirty();
   },
   slideSpec(extra) {
     const sc = this.sv.scene;
-    const source = $("#slide-editor").value;
+    const source = this.fullSource();
     const name = this.sv.sceneName && new RegExp(`^class ${this.sv.sceneName}\\b`, "m").test(source) ? this.sv.sceneName : null;
     const opts = { pacing: (sc.options || {}).pacing || (sc.kind === "preset" ? "markers" : "click"), ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
@@ -655,8 +746,8 @@ const App = {
       const { pptx_b64, report } = await API.pptx(job.id);
       await PPT.replace(sc, pptx_b64, this.sv.keep);
       fill.style.width = "100%";
-      this.sv.original = $("#slide-editor").value;
-      Object.assign(this.sv, { uid: null, selKey: null });
+      this.sv.original = this.fullSource();
+      Object.assign(this.sv, { uid: null, selKey: null, edits: new Map(), allText: null, linkCarry: !!this.sv.link });
       this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
     } catch (e) {
       err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
@@ -666,8 +757,81 @@ const App = {
       btn.textContent = "Update slides";
       this.slideDirty();
       setTimeout(() => { bar.classList.add("hidden"); fill.style.width = "0"; }, 600);
-      if (this.view === "slide") this.syncSlide();
+      this.syncSlide();
     }
+  },
+
+  // ------------------------------------------------------------------ VS Code link
+  /** The line in the code as edited so far that matches a line of the code as loaded. */
+  editedLine(line) {
+    let delta = 0;
+    this.sv.edits.forEach((text, key) => {
+      const r = key === "values" ? paramsRegion(this.sv.original.split("\n")) : parseKey(key);
+      if (r && r.end <= line - 1) delta += text.split("\n").length - (r.end - r.start);
+    });
+    return line + delta;
+  },
+  async linkVSCode() {
+    const sc = this.sv.scene;
+    if (!sc) return;
+    try {
+      const line = this.sv.region ? this.editedLine(this.sv.region.start + 1) : 1;
+      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line });
+      this.sv.link = { file: r.file, path: r.path, mtime: r.mtime, line };
+      $("#slide-error").classList.add("hidden");
+      if (r.source !== this.sv.original) { this.sv.allText = r.source; this.sv.edits = new Map(); } // panel edits went into the file
+      $("#slide-link-file").textContent = r.path;
+      $("#slide-link-note").innerHTML = r.opened ? "" :
+        ` VS Code was not found, so open this file in it yourself (or <a href="${esc(r.url)}">try this link</a>).`;
+      $("#slide-link").classList.remove("hidden");
+      $("#slide-vscode").classList.add("hidden");
+      this.renderSlideCode();
+      this.slideDirty();
+      clearInterval(this.sv.linkPoll);
+      this.sv.linkPoll = setInterval(() => this.pollVSCode(), 1000);
+    } catch (e) { this.notice("Could not open VS Code: " + esc(e.message), "bad"); }
+  },
+  unlinkVSCode() {
+    clearInterval(this.sv.linkPoll);
+    this.sv.link = null;
+    $("#slide-link").classList.add("hidden");
+    $("#slide-vscode").classList.remove("hidden");
+    this.renderSlideCode();
+    this.slideDirty();
+  },
+  /** A save in VS Code: take the file's code and, with Update on save, update the slides. */
+  async pollVSCode() {
+    const link = this.sv.link;
+    if (!link || this.busy || this.sv.polling) return;
+    this.sv.polling = true;
+    try {
+      const r = await API.liveFile(link.file);
+      if (r.mtime === link.mtime) return;
+      link.mtime = r.mtime;
+      if (r.source === this.fullSource()) return;
+      this.sv.allText = r.source;
+      this.sv.mode = "all";
+      this.renderSlideCode();
+      this.slideDirty();
+      if ($("#slide-autoupdate").checked) await this.updateSlide();
+    } catch (e) {
+      this.notice("The VS Code file is gone: " + esc(e.message), "bad");
+      this.unlinkVSCode();
+    } finally { this.sv.polling = false; }
+  },
+  /** With Follow slides on, VS Code shows the animation and the lines behind the slide in view. */
+  async followInVSCode() {
+    const sc = this.sv.scene, link = this.sv.link;
+    if (!sc || !link) return;
+    const line = this.sv.region ? this.editedLine(this.sv.region.start + 1) : 1;
+    const key = `${sc.uid}:${line}`;
+    if (key === link.shown) return;
+    link.shown = key;
+    try {
+      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line });
+      Object.assign(link, { file: r.file, path: r.path, mtime: r.mtime });
+      $("#slide-link-file").textContent = r.path;
+    } catch (e) { /* the next selection change retries */ }
   },
 
   // ------------------------------------------------------------------ deck
@@ -828,6 +992,68 @@ class MyScene(Scene):
         self.play(Create(ax))
         self.play(Create(graph), run_time=2)
 `;
+
+// ---- code regions for the Live code tab (0-based line indexes; `end` is exclusive)
+const MARK = /^\s*self\.next_slide\(\s*\)/;
+const lead = (l) => l.match(/^\s*/)[0].length;
+/** End (exclusive) of the indented block that starts after line `h` (a `def`, `for`, `if`... header). */
+function blockEnd(lines, h) {
+  let k = h + 1;
+  while (k < lines.length && (!lines[k].trim() || lead(lines[k]) > lead(lines[h]))) k++;
+  while (k > h + 1 && !lines[k - 1].trim()) k--;
+  return k;
+}
+/** The code behind one slide: the statements around the play at `line`, between its click points.
+ *  Starts after the click point above (or at the play's paragraph), ends at the next click point, at the
+ *  end of its block, or before a block (a loop, an if) holding later steps. `others`: the other slides' lines. */
+function stepRegion(lines, line, others = []) {
+  const i = line - 1;
+  if (!line || i >= lines.length || !lines[i].trim()) return null;
+  const ind = lead(lines[i]);
+  let d = i - 1; // the method around the play (skipping helper functions defined inside it)
+  while (d >= 0 && !(/^\s*(async\s+)?def\s/.test(lines[d]) && lead(lines[d]) < ind && blockEnd(lines, d) > i)) d--;
+  if (d < 0) return null;
+  let top = i; // start of the play's block (a loop body, the method body)
+  while (top - 1 > d && (!lines[top - 1].trim() || lead(lines[top - 1]) >= ind)) top--;
+  let start = i;
+  while (start > top && lines[start - 1].trim() && !MARK.test(lines[start - 1]) && lead(lines[start - 1]) >= ind) start--;
+  for (let k = i - 1; k >= top; k--) if (MARK.test(lines[k]) && lead(lines[k]) <= ind) { start = Math.max(start, k + 1); break; }
+  let end = i + 1;
+  while (end < lines.length) {
+    const l = lines[end];
+    if (l.trim()) {
+      if (lead(l) < ind) break;
+      if (lead(l) === ind && MARK.test(l)) break;
+      if (lead(l) === ind && /:\s*(#.*)?$/.test(l)) {
+        const be = blockEnd(lines, end); // a block holding a click point or another slide's play: later steps
+        if (lines.slice(end + 1, be).some((x) => MARK.test(x)) || others.some((o) => o - 1 > end && o - 1 < be)) break;
+      }
+    }
+    end++;
+  }
+  while (end > start && !lines[end - 1].trim()) end--;
+  return start < end ? { start, end } : null;
+}
+/** The entries of a `PARAMS = {` ... `}` block. */
+function paramsRegion(lines) {
+  const o = lines.findIndex((l) => /^\s*PARAMS\s*=\s*\{\s*$/.test(l));
+  if (o < 0) return null;
+  const c = lines.findIndex((l, k) => k > o && /^\s*\}\s*$/.test(l) && lead(l) === lead(lines[o]));
+  return c > o ? { start: o + 1, end: c } : null;
+}
+function parseKey(key) { const [s, e] = key.split(":").map(Number); return Number.isFinite(e) ? { start: s, end: e } : null; }
+function indentOf(lines, start, end) {
+  const ls = lines.slice(start, end).filter((l) => l.trim());
+  return ls.length ? Math.min(...ls.map(lead)) : 0;
+}
+function dedent(ls) {
+  const n = indentOf(ls, 0, ls.length);
+  return ls.map((l) => l.slice(Math.min(n, lead(l)))).join("\n");
+}
+function reindent(text, n) {
+  const pad = " ".repeat(n);
+  return text.split("\n").map((l) => (l.trim() ? pad + l : "")).join("\n");
+}
 
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
 function isDark(hex) {

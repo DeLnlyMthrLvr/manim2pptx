@@ -123,6 +123,12 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         values = checked
         pacing = opts.get("pacing") or "markers"
         name = cls.NAME
+        # record through the preset's generated code, so the line numbers stored on each slide match the
+        # code the add-in's Live code tab shows (the code is deterministic for given values)
+        from .sources import scene_source
+
+        gen = scene_source(pm, cls.ID, values)
+        cls = _load_code(gen["source"], gen["scene"])
         notes = cls.NOTES or cls.DESCRIPTION
         with contextlib.suppress(KeyError, IndexError, ValueError):
             notes = notes.format(**{k: _fmt(v) for k, v in values.items()})

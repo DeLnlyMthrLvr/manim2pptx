@@ -90,7 +90,7 @@ const PPT = (() => {
         if (!uid) return;
         if (!byUid.has(uid)) byUid.set(uid, { uid, slides: [], meta: null });
         const sc = byUid.get(uid);
-        sc.slides.push({ id: s.id, index });
+        sc.slides.push({ id: s.id, index, line: Number(tags.M2P_LINE) || 0 }); // line of the code behind it
         if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) sc.meta = tags;
       });
       return [...byUid.values()].filter((s) => s.meta).map(describe);
