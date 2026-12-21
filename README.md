@@ -58,7 +58,7 @@ Windows, macOS or the web. On Linux, use PowerPoint on the web.
 git clone https://github.com/DeLnlyMthrLvr/manim2pptx.git
 cd manim2pptx
 python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install .                                          # or, to develop: pip install -e ".[dev]"
+pip install -e .                                       # -e: m2p runs this folder's code, so updates are a pull away
 m2p setup
 ```
 
@@ -81,13 +81,25 @@ m2p setup
 - **PowerPoint on the web:** **Home > Add-ins > More Settings > Upload My Add-in**, then pick
   `~/.manim2pptx/manifest.xml`.
 
+### Updating
+
+```bash
+m2p update      # pulls the latest code, makes sure it is what runs, refreshes the ribbon, restarts the helper
+```
+
+Then quit PowerPoint completely (Cmd+Q on a Mac) and reopen it. `m2p --version` shows the version and the git
+commit that runs. Install with `pip install -e .` as above: a plain `pip install .` copies the code into the
+environment, so later pulls never reach it. `m2p` notices such a copy, warns on every command and in the side
+panel, and `m2p update` switches it to an editable install.
+
 ### Everyday commands
 
 ```bash
 m2p status      # running? certificate days left? trusted? registered?
 m2p open        # studio: the same interface in a browser, downloads .pptx files
 m2p serve       # run the helper in the foreground (what the login item runs)
-m2p restart     # restart the background helper, e.g. after git pull
+m2p update      # pull, reinstall if needed, refresh the ribbon, restart the helper
+m2p restart     # restart the background helper
 m2p manifest    # regenerate the manifest, e.g. after --port 9000 or new presets
 m2p uninstall   # undo everything setup did
 ```
@@ -104,9 +116,13 @@ m2p uninstall   # undo everything setup did
 click before that slide and the click after it. Above them, **Values** holds the animation's settings
 (`PARAMS`). Edit either, then press **Update slides** (Ctrl+Enter): only that animation's slides are
 replaced, and you stay on the same slide. Edits on different slides of one animation are kept together
-until you update; moving to another animation with unsaved edits keeps them and warns you. **All code**
-shows the whole file. A preset becomes code the first time you update it this way; **Form** is offered
-while it is still a preset.
+until you update; moving to another animation with unsaved edits keeps them and warns you. The whole
+file is for VS Code (below). A preset becomes code the first time you update it this way; **Form** is
+offered while it is still a preset.
+
+The editor knows Python: syntax colours, the file's own line numbers, Enter after a `:` indents by four
+spaces, Tab and Shift+Tab indent and outdent, brackets close and match, Ctrl/Cmd+Z undoes, Ctrl/Cmd+F
+searches, and names from Manim and the preset helpers complete as you type.
 
 **VS Code.** The **VS Code** button opens the animation as a file in VS Code, at the lines behind the slide
 in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the
@@ -294,8 +310,8 @@ framework (schema, safe expressions, theme, helpers), with one module per subjec
 `m2p_helper/`: server, engine, job pool, previews, theme reader, manifest, certificates, CLI, and
 `web/`, the add-in (`app.js` interface, `ppt.js` PowerPoint calls, `api.js` helper calls).
 
-**Versions.** Semantic versioning; the number lives in `pyproject.toml` and
-`m2p_helper/__init__.py`. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+**Versions.** Semantic versioning; the number lives only in `m2p_helper/__init__.py`. Bump it in every pull
+request that changes what users see, and list the changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Troubleshooting
 
@@ -308,6 +324,7 @@ framework (schema, safe expressions, theme, helpers), with one module per subjec
 | Certificate warning | Open `https://localhost:8765/studio` in Safari (macOS) or Edge (Windows). A warning there means the certificate isn't trusted; run `m2p setup` again. |
 | "LaTeX could not typeset a label" | Check the LaTeX field; `m2p status` warns if LaTeX or `dvisvgm` is missing. |
 | Certificate expiring | `m2p status` shows the days left; `m2p setup` renews it. |
+| New features don't show up after a `git pull` | `m2p update`, then quit and reopen PowerPoint. `m2p status` says if the running helper isn't the code in your clone. |
 
 ## Limitations
 

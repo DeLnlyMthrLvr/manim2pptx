@@ -30,6 +30,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .install import describe as install_describe
+from .install import info as install_info
 from .live import LiveFolder
 from .sources import preset_source, scene_source
 
@@ -77,6 +79,7 @@ class Helper:
         m2p_presets.load_user_presets()
         self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
         self.live = LiveFolder(CONF / "live")
+        self.install = install_info()  # which copy runs, and whether `git pull` reaches it
         self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
             self.config.get("origins", [])
         )
@@ -274,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "version": __version__,
+                    "install": H.install,
                     "manim": _ver("manim"),
                     "python": sys.version.split()[0],
                     "uptime_s": round(time.time() - H.started),
@@ -299,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/source/([a-z0-9_]+)", p)
         if m:
             return self._json(200, {"source": preset_source(H.presets, m.group(1))})
+        if p == "/api/completions":
+            return self._json(200, {"words": completion_words()})
         if p == "/api/live/file":
             try:
                 return self._json(200, H.live.state(H.live.resolve(q.get("file", [""])[0])))
@@ -407,6 +413,35 @@ def _clean_spec(body: dict) -> dict:
     return spec
 
 
+_WORDS: list | None = None
+
+
+def completion_words() -> list:
+    """Names the code editor completes: Manim's public API and the presets' helpers (computed once)."""
+    global _WORDS
+    if _WORDS is None:
+        import manim
+
+        from m2p_presets.core import Preset
+
+        words = [
+            {
+                "label": n,
+                "type": "class" if isinstance(getattr(manim, n), type) else "constant" if n.isupper() else "function",
+            }
+            for n in dir(manim)
+            if not n.startswith("_")
+        ]
+        mine = [
+            n for n in vars(Preset) if not n.startswith("_") and not n.isupper() and n not in ("construct", "setup")
+        ]
+        words += [
+            {"label": n, "type": "method", "detail": "preset helper"} for n in sorted(set(mine) | {"p", "theme", "fg"})
+        ]
+        _WORDS = words
+    return _WORDS
+
+
 def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -433,7 +468,7 @@ def serve(
             raise SystemExit(f"no certificate at {cert}: run 'm2p setup' first (or start with --http for testing)")
         httpd.socket = make_ssl_context(cert, key).wrap_socket(httpd.socket, server_side=True)
     print(
-        f"manim2pptx helper {__version__} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
+        f"{install_describe()} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
         flush=True,
     )
     if ready_event:

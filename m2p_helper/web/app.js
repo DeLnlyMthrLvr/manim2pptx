@@ -35,6 +35,13 @@ const App = {
   // ------------------------------------------------------------------ start-up
   async init() {
     this.studio = new URLSearchParams(location.search).has("studio");
+    this.words = [];
+    const words = () => this.words, submit = () => this.submit();
+    this.ed = {
+      code: codeEditor("#code-editor", { words, onSubmit: submit }),
+      slide: codeEditor("#slide-editor", { words, onSubmit: submit }),
+      values: codeEditor("#slide-values", { words, onSubmit: submit }),
+    };
     this.bindTabs();
     this.bindForm();
     this.bindCode();
@@ -42,9 +49,9 @@ const App = {
     this.bindSettings();
     this.bindSlide();
     document.addEventListener("keydown", (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
-      if (this.view === "form") { e.preventDefault(); this.insert(); }
-      if (this.view === "slide") { e.preventDefault(); this.updateSlide(); }
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.defaultPrevented) return; // the code editors handle their own
+      e.preventDefault();
+      this.submit();
     });
     const info = await PPT.ready().catch(() => ({ host: null }));
     this.inPPT = PPT.inPowerPoint();
@@ -78,13 +85,28 @@ const App = {
     if (this.inPPT) this.trackSelection();
   },
 
+  /** Ctrl/Cmd+Enter: the main action of the view in front. */
+  submit() {
+    if (this.view === "form") this.insert();
+    else if (this.view === "slide") this.updateSlide();
+    else if (this.view === "code") this.codeJob("still");
+  },
+
   async connect() {
     const st = $("#status");
     try {
       const h = await API.health();
-      $("#set-helper").textContent = `Helper ${h.version}, Manim ${h.manim}, Python ${h.python}; ${h.workers.length} workers.`;
+      const inst = h.install || {};
+      $("#set-helper").textContent = `Helper ${h.version}${inst.commit ? " (git " + inst.commit + ")" : ""}, Manim ${h.manim}, ` +
+        `Python ${h.python}; ${h.workers.length} workers.` + (inst.source ? ` Code: ${inst.source}.` : "");
+      if (inst.frozen && !this.warnedFrozen) {
+        this.warnedFrozen = true;
+        this.notice(`The helper runs a frozen copy of your code, so <code>git pull</code> does not reach it. ` +
+          `In a terminal, run <code>m2p update</code> once.`, "bad");
+      }
       if (!this.catalog) {
         this.catalog = await API.presets();
+        API.completions().then((r) => { this.words = r.words || []; }).catch(() => {});
         this.catalog.presets.forEach((p) => { this.byId[p.id] = p; });
         $("#set-userdir").textContent = this.catalog.user_dir;
         this.renderChips();
@@ -442,7 +464,7 @@ const App = {
   // ------------------------------------------------------------------ code
   bindCode() {
     const ed = $("#code-editor");
-    ed.value = store.get("code", BLANK_SCENE);
+    this.ed.code.load(store.get("code", BLANK_SCENE));
     ed.addEventListener("input", () => store.set("code", ed.value));
     ed.addEventListener("keydown", (e) => {
       if (e.key === "Tab") { e.preventDefault(); const s = ed.selectionStart; ed.setRangeText("    ", s, ed.selectionEnd, "end"); }
@@ -450,7 +472,7 @@ const App = {
     $("#code-load").onclick = async () => {
       const id = $("#code-template").value;
       if (ed.value.trim() && ed.value !== BLANK_SCENE && !confirm("Replace the code in the editor?")) return;
-      ed.value = id ? (await API.source(id)).source : BLANK_SCENE;
+      this.ed.code.load(id ? (await API.source(id)).source : BLANK_SCENE);
       store.set("code", ed.value);
     };
     const run = (mode) => this.codeJob(mode);
@@ -511,13 +533,8 @@ const App = {
   // between slides of one animation keeps them; Update puts the whole file back together.
   bindSlide() {
     const ed = $("#slide-editor"), vals = $("#slide-values");
-    const tab = (e, box) => {
-      if (e.key === "Tab") { e.preventDefault(); box.setRangeText("    ", box.selectionStart, box.selectionEnd, "end"); box.dispatchEvent(new Event("input")); }
-    };
-    ed.addEventListener("keydown", (e) => tab(e, ed));
-    vals.addEventListener("keydown", (e) => tab(e, vals));
     ed.addEventListener("input", () => {
-      if (this.sv.mode === "all") this.sv.allText = ed.value;
+      if (this.sv.mode === "whole") this.sv.allText = ed.value;
       else if (this.sv.region) this.sv.edits.set(this.sv.region.key, ed.value);
       this.slideDirty();
     });
@@ -528,7 +545,6 @@ const App = {
     $("#slide-revert").onclick = () => this.revertSlide();
     $("#slide-follow").onclick = () => { this.revertSlide(); this.sv.selKey = null; this.syncSlide(); };
     $("#slide-form").onclick = () => this.sv.scene && this.editScene(this.sv.scene);
-    $("#slide-mode").onclick = () => this.toggleCodeMode();
     $("#slide-vscode").onclick = () => this.linkVSCode();
     $("#slide-unlink").onclick = () => this.unlinkVSCode();
   },
@@ -630,7 +646,7 @@ const App = {
     $("#slide-name").textContent = sc.values.title || sc.name;
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
     this.sv.original = "";
-    $("#slide-editor").value = "# Loading this animation's code…";
+    this.ed.slide.load("# Loading this animation's code…");
     try {
       if (sc.kind === "preset") {
         await this.waitCatalog();
@@ -656,57 +672,52 @@ const App = {
     for (let i = this.sv.keep; i >= 0; i--) if (sl[i] && sl[i].line) return sl[i].line;
     return 0;
   },
+  /** Show the code behind the slide in view. Modes: "step" (that slide's lines), "whole" (slides made before
+   *  per-slide code carry no line, so the whole animation shows), "pending" (the file changed as a whole, in
+   *  VS Code or by edits reaching into other slides' code: shown again after Update). */
   renderSlideCode() {
-    const sv = this.sv, ed = $("#slide-editor"), vals = $("#slide-values");
+    const sv = this.sv, E = this.ed;
     const lines = sv.original.split("\n");
-    const linked = !!sv.link;
-    ed.readOnly = vals.readOnly = linked;
-    // values: the PARAMS block, if the code has one
-    const pr = sv.allText === null ? paramsRegion(lines) : null;
-    $("#slide-values-box").classList.toggle("hidden", !pr);
-    if (pr) vals.value = sv.edits.has("values") ? sv.edits.get("values") : dedent(lines.slice(pr.start, pr.end));
-    // the step behind the slide in view, unless whole-file view is on or the code no longer maps
+    E.slide.setReadOnly(!!sv.link);
+    E.values.setReadOnly(!!sv.link);
     const line = this.activeLine();
     const others = [...new Set((sv.scene ? sv.scene.slides : []).map((x) => x.line).filter((x) => x && x !== line))];
-    sv.region = sv.allText === null && sv.mode === "step" ? stepRegion(lines, line, others) : null;
+    let pending = sv.mode === "pending" && sv.allText !== null && sv.allText !== sv.original;
+    sv.region = pending ? null : stepRegion(lines, line, others);
     if (sv.region) {
       const clash = [...sv.edits.keys()].filter((k) => k !== "values").map(parseKey)
         .some((r) => r && r.start < sv.region.end && sv.region.start < r.end && !(r.start === sv.region.start && r.end === sv.region.end));
-      if (clash) { // edits elsewhere overlap this slide's lines: show the whole file instead of risking a bad splice
-        sv.allText = this.fullSource();
-        sv.edits = new Map();
-        sv.region = null;
+      if (clash) { // edits on another slide overlap this one's lines: no safe way to show both separately
+        Object.assign(sv, { allText: this.fullSource(), edits: new Map(), region: null, mode: "pending" });
+        pending = true;
       }
     }
-    const modeBtn = $("#slide-mode");
-    if (sv.region) {
+    if (!pending && !sv.region) sv.mode = "whole";
+    else if (sv.region) sv.mode = "step";
+    // values: the PARAMS block, if the code has one
+    const pr = pending || sv.mode === "whole" ? null : paramsRegion(lines);
+    $("#slide-values-box").classList.toggle("hidden", !pr);
+    if (pr) {
+      E.values.load(sv.edits.has("values") ? sv.edits.get("values") : dedent(lines.slice(pr.start, pr.end)));
+      E.values.setFirstLine(pr.start + 1);
+    }
+    $("#slide-code-wrap").classList.toggle("hidden", pending);
+    $("#slide-pending").classList.toggle("hidden", !pending);
+    if (pending) {
+      $("#slide-step").textContent = "";
+      $("#slide-pending").textContent = sv.link
+        ? "Changed in VS Code. Update slides to apply it; this slide's code shows here again after that."
+        : "Your edits reach into the code of other slides. Update slides to apply them; this slide's code shows here again after that.";
+    } else if (sv.region) {
       sv.region.key = `${sv.region.start}:${sv.region.end}`;
-      ed.value = sv.edits.has(sv.region.key) ? sv.edits.get(sv.region.key) : dedent(lines.slice(sv.region.start, sv.region.end));
+      E.slide.load(sv.edits.has(sv.region.key) ? sv.edits.get(sv.region.key) : dedent(lines.slice(sv.region.start, sv.region.end)));
+      E.slide.setFirstLine(sv.region.start + 1);
       $("#slide-step").textContent = `The code behind this slide · lines ${sv.region.start + 1}–${sv.region.end}`;
-      modeBtn.textContent = "All code";
-      modeBtn.disabled = false;
     } else {
-      sv.mode = "all";
-      ed.value = this.fullSource();
-      $("#slide-step").textContent = linked ? "All code (as saved in VS Code)" : "All code";
-      modeBtn.textContent = "This slide";
-      // back to one slide only while the code still lines up with the slides (no whole-file edits yet)
-      modeBtn.disabled = (sv.allText !== null && sv.allText !== sv.original) || !stepRegion(lines, line, others);
+      E.slide.load(this.fullSource());
+      E.slide.setFirstLine(1);
+      $("#slide-step").textContent = "Made before per-slide code: this is the whole animation. After one Update, each slide shows only its own code.";
     }
-  },
-  toggleCodeMode() {
-    const sv = this.sv;
-    if (sv.mode === "step") {
-      sv.allText = this.fullSource(); // region edits fold into the whole file
-      sv.edits = new Map();
-      sv.mode = "all";
-    } else {
-      if (sv.allText !== null && sv.allText !== sv.original) return;
-      sv.allText = null;
-      sv.mode = "step";
-    }
-    this.renderSlideCode();
-    this.slideDirty();
   },
   slideSpec(extra) {
     const sc = this.sv.scene;
@@ -779,7 +790,7 @@ const App = {
       const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line });
       this.sv.link = { file: r.file, path: r.path, mtime: r.mtime, line };
       $("#slide-error").classList.add("hidden");
-      if (r.source !== this.sv.original) { this.sv.allText = r.source; this.sv.edits = new Map(); } // panel edits went into the file
+      if (r.source !== this.sv.original) Object.assign(this.sv, { allText: r.source, edits: new Map(), mode: "pending" }); // panel edits went into the file
       $("#slide-link-file").textContent = r.path;
       $("#slide-link-note").innerHTML = r.opened ? "" :
         ` VS Code was not found, so open this file in it yourself (or <a href="${esc(r.url)}">try this link</a>).`;
@@ -810,7 +821,7 @@ const App = {
       link.mtime = r.mtime;
       if (r.source === this.fullSource()) return;
       this.sv.allText = r.source;
-      this.sv.mode = "all";
+      this.sv.mode = "pending";
       this.renderSlideCode();
       this.slideDirty();
       if ($("#slide-autoupdate").checked) await this.updateSlide();
@@ -875,7 +886,7 @@ const App = {
   },
   async editScene(sc) {
     if (sc.kind === "preset") return this.openPreset(sc.preset, sc.values, sc);
-    $("#code-editor").value = await gunzipB64(sc.sourceGz);
+    this.ed.code.load(await gunzipB64(sc.sourceGz));
     $("#code-scene").value = sc.scene;
     this.show("code");
     this.notice("This animation was made from code. Edit it here and Insert; then delete the old slides from the Deck view.");
@@ -992,6 +1003,13 @@ class MyScene(Scene):
         self.play(Create(ax))
         self.play(Create(graph), run_time=2)
 `;
+
+/** A Python code editor (CodeMirror, from vendor/codemirror.js) over a textarea; a plain textarea if it failed to load. */
+function codeEditor(sel, opts) {
+  const ta = $(sel);
+  if (window.M2PEditor) return window.M2PEditor.attach(ta, opts);
+  return { load(t) { ta.value = t; }, get: () => ta.value, setReadOnly(on) { ta.readOnly = on; }, setFirstLine() {}, setHeight() {}, focus: () => ta.focus() };
+}
 
 // ---- code regions for the Live code tab (0-based line indexes; `end` is exclusive)
 const MARK = /^\s*self\.next_slide\(\s*\)/;

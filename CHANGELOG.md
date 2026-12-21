@@ -1,15 +1,26 @@
 # Changelog
 
 Versions follow semantic versioning: 0.x while the add-in is being tested in real PowerPoint.
-The version lives in `pyproject.toml` and `m2p_helper/__init__.py`; keep them equal.
+The version lives only in `m2p_helper/__init__.py`. Bump it in every pull request that changes what
+users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
+code runs.
 
-## Unreleased
+## 0.3.0 (2026-12-21)
 
+- `m2p update`: pulls the latest code, switches a frozen install to an editable one, refreshes the
+  ribbon and restarts the helper. `m2p` warns on every command, `m2p status` and the side panel warn too,
+  when the running copy is a frozen snapshot of a clone that `git pull` can't reach. `m2p --version` and
+  `m2p status` show the git commit; status also flags a helper still running older code.
+- The version lives only in `m2p_helper/__init__.py`; `pyproject.toml` and the engine read it.
 - Live code tab: follows the slide in view and shows the code behind it, the lines between its click
   points, with the animation's values (`PARAMS`) above. Presets appear as their own code with your values.
   Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping you on the same slide.
-  Edits on several slides of one animation are kept together; unsaved edits survive moving away;
-  All code shows the whole file. Ribbon button: Slide code.
+  Edits on several slides of one animation are kept together; unsaved edits survive moving away.
+  Only the slide's code shows there; the whole file is for VS Code. Ribbon button: Slide code.
+- Python code editor (CodeMirror 6, bundled in `m2p_helper/web/vendor`, built from `tools/codemirror`) in
+  Live code, Values and the Code tab: syntax colours, file line numbers, auto-indent after `:`, Tab and
+  Shift+Tab, bracket matching, undo, search, and completion of Manim names and preset helpers
+  (`GET /api/completions`).
 - VS Code link: the animation opens as a file in a ready workspace (`~/.manim2pptx/live`, with the
   helper's Python and a CLAUDE.md); saving updates the slides, and VS Code follows the slide you select.
 - Compiler: every slide records the line of code that made it (`M2P_LINE`); presets render through their

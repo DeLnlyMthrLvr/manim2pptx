@@ -190,3 +190,29 @@ def test_live_folder(tmp_path):
         with pytest.raises(ValueError):
             live.resolve(bad)
     assert live.resolve(f.name) == f.resolve()
+
+
+def test_install_detection():
+    from m2p_helper import install
+
+    assert install.parse_direct_url(None) == (False, None)
+    assert install.parse_direct_url('{"url": "https://example.com/x.whl"}') == (False, None)
+    frozen = '{"dir_info": {}, "url": "file:///Users/me/manim2pptx"}'
+    assert install.parse_direct_url(frozen) == (False, Path("/Users/me/manim2pptx"))
+    editable = '{"dir_info": {"editable": true}, "url": "file:///Users/me/manim2pptx"}'
+    assert install.parse_direct_url(editable) == (True, Path("/Users/me/manim2pptx"))
+    win = '{"dir_info": {}, "url": "file:///C:/Users/me/manim2pptx"}'
+    assert str(install.parse_direct_url(win)[1]).replace("\\", "/") == "C:/Users/me/manim2pptx"
+    i = install.info()  # the tests run straight from the checkout: never "frozen"
+    assert i["version"] and not i["frozen"]
+    assert i["version"] in install.describe(i)
+
+
+def test_one_version_everywhere():
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+
+
+    from m2p_helper import __version__, engine
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert "version" in project.get("dynamic", []) and "version" not in project  # read from m2p_helper
+    assert __version__ == engine.ENGINE_VERSION

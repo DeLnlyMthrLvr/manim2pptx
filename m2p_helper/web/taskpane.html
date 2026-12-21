@@ -65,11 +65,9 @@
           <summary>Values</summary>
           <textarea id="slide-values" class="code" spellcheck="false" aria-label="This animation's values"></textarea>
         </details>
-        <div class="row step-bar">
-          <span id="slide-step" class="hint grow"></span>
-          <button class="btn small" id="slide-mode" title="Show the whole animation's code">All code</button>
-        </div>
-        <textarea id="slide-editor" class="code" spellcheck="false" aria-label="This step's code"></textarea>
+        <p id="slide-step" class="hint step-bar"></p>
+        <div id="slide-code-wrap"><textarea id="slide-editor" class="code" spellcheck="false" aria-label="This slide's code"></textarea></div>
+        <p id="slide-pending" class="hidden"></p>
         <div class="progress hidden" id="slide-progress"><div></div></div>
         <div class="actions">
           <button class="btn primary" id="slide-update" disabled>Update slides</button>
@@ -212,6 +210,7 @@
     </section>
   </main>
 
+  <script src="vendor/codemirror.js"></script>
   <script src="api.js"></script>
   <script src="ppt.js"></script>
   <script src="app.js"></script>

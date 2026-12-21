@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "manim2pptx"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Manim animations as native, editable PowerPoint slides: compiler, preset library, local helper and PowerPoint add-in"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -26,8 +26,11 @@ m2p = "m2p_helper.cli:main"
 [tool.setuptools]
 packages = ["manim2pptx", "m2p_presets", "m2p_helper"]
 
+[tool.setuptools.dynamic]
+version = { attr = "m2p_helper.__version__" }
+
 [tool.setuptools.package-data]
-m2p_helper = ["web/*", "icons/*.png", "thumbs/*.jpg"]
+m2p_helper = ["web/*", "web/vendor/*", "icons/*.png", "thumbs/*.jpg"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
