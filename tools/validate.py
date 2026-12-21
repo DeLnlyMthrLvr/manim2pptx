@@ -11,7 +11,7 @@ from pathlib import Path
 
 from lxml import etree
 
-XSD_DIR = Path(__file__).parent / "pptx-src/spec/ISO-IEC-29500-4/xsd"
+XSD_DIR = Path(__file__).resolve().parents[1] / "tests/schemas/ISO-IEC-29500-4"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 _schema = None
 

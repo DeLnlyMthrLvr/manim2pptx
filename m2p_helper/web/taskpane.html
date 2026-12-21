@@ -18,6 +18,7 @@
       <div id="status" role="button" tabindex="0" title="Helper status"><span class="dot"></span><span id="status-text">connecting…</span></div>
     </div>
     <nav id="tabs" role="tablist">
+      <button role="tab" data-view="slide" aria-selected="false" id="tab-slide" class="hidden">Slide</button>
       <button role="tab" data-view="gallery" aria-selected="true">Gallery</button>
       <button role="tab" data-view="form" aria-selected="false" id="tab-form">Animation</button>
       <button role="tab" data-view="code" aria-selected="false">Code</button>
@@ -28,6 +29,43 @@
   <div id="notice" class="hidden" role="status" aria-live="polite"></div>
 
   <main>
+    <!-- ================= Slide: the animation on the slide in view, as code -->
+    <section id="view-slide" class="view" role="tabpanel">
+      <div id="slide-empty">
+        <h2>This slide</h2>
+        <p class="sub" id="slide-empty-text">Select a slide made with Manim to see and edit its code here.</p>
+        <div class="row">
+          <button class="btn small" data-go="gallery">Add an animation</button>
+          <button class="btn small" data-go="code">Write code</button>
+        </div>
+      </div>
+      <div id="slide-body" class="hidden">
+        <div class="slide-head">
+          <div class="grow">
+            <h2 id="slide-name"></h2>
+            <p class="sub" id="slide-where"></p>
+          </div>
+          <button class="btn small" id="slide-form" title="Edit this animation's values in a form">Form</button>
+        </div>
+        <div id="slide-pick" class="chips hidden" role="group" aria-label="Animations in the selection"></div>
+        <div id="slide-moved" class="warn hidden">
+          The selection moved to another slide. Your edits here are not saved yet.
+          <button class="btn small" id="slide-follow">Discard and follow</button>
+        </div>
+        <textarea id="slide-editor" spellcheck="false" aria-label="This animation's code"></textarea>
+        <div class="progress hidden" id="slide-progress"><div></div></div>
+        <div class="actions">
+          <button class="btn primary" id="slide-update" disabled>Update slides</button>
+          <button class="btn" id="slide-preview">Preview</button>
+          <button class="btn" id="slide-revert" disabled>Revert</button>
+        </div>
+        <p class="hint">Ctrl+Enter updates. Only this animation's slides are replaced; you stay on this slide.</p>
+        <pre id="slide-error" class="hint hidden"></pre>
+        <div class="stage hidden" id="slide-stage"><img id="slide-img" alt="Preview of the edited animation">
+          <div class="overlay hidden" id="slide-busy"><div><div class="spinner"></div>Rendering…</div></div></div>
+      </div>
+    </section>
+
     <!-- ================= Gallery -->
     <section id="view-gallery" class="view active" role="tabpanel">
       <input id="search" type="search" placeholder="Search animations (e.g. integral, eigen, normal)…" aria-label="Search presets">

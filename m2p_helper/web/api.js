@@ -60,6 +60,7 @@ const API = (() => {
     validate: (preset, values) => call("POST", "/api/validate", { preset, values }),
     theme: (pptx_b64) => call("POST", "/api/theme", { pptx_b64 }, { timeout: 120000 }),
     source: (id) => call("GET", `/api/source/${id}`),
+    sceneSource: (preset, values) => call("POST", "/api/scene-source", { preset, values }),
     savePreset: (name, source) => call("POST", "/api/user-presets", { name, source }),
     hasToken: () => !!token,
     setToken: (t) => { token = t; localStorage.setItem("m2p.token", t); },

@@ -125,3 +125,23 @@ def test_read_theme_default_template():
     t = read_theme(buf.getvalue())
     assert t["slide"] == {"w": 9144000, "h": 6858000}
     assert t["theme"]["background"].upper() == "#FFFFFF" and len(t["theme"]["accents"]) == 6
+
+
+def test_every_preset_turns_into_code():
+    from m2p_helper.sources import preset_source, scene_source
+
+    for pid, cls in m2p_presets.REGISTRY.items():
+        values = {p.name: p.default for p in cls.full_schema()}
+        compile(scene_source(m2p_presets, pid, values)["source"], pid, "exec")
+        compile(preset_source(m2p_presets, pid), pid, "exec")
+
+
+def test_scene_code_renders_with_its_values():
+    from m2p_helper.sources import scene_source
+
+    # compare_functions imports relatively inside build(): the code must still run on its own
+    r = scene_source(m2p_presets, "compare_functions", {"title": "Slide title", "speed": 2})
+    assert "'speed': 2.0" in r["source"]  # typed by the schema, not as JSON left it
+    out = _run({"kind": "code", "source": r["source"], "scene": r["scene"], "options": {"preview": "still"}})
+    assert out["values"]["title"] == "Slide title"
+    assert out["report"]["slides"] >= 1

@@ -16,7 +16,6 @@ import base64
 import binascii
 import contextlib
 import importlib.metadata as md
-import inspect
 import json
 import mimetypes
 import os
@@ -31,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .sources import preset_source, scene_source
 
 ADDIN_DIR = Path(__file__).resolve().parent / "web"
 THUMBS_DIR = Path(__file__).resolve().parent / "thumbs"
@@ -315,6 +315,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(404, "unknown preset")
             _, errors = H.presets.validate_all(cls.full_schema(), body.get("values") or {})
             return self._json(200, {"errors": errors})
+        if p == "/api/scene-source":
+            try:
+                return self._json(200, scene_source(H.presets, body.get("preset", ""), body.get("values") or {}))
+            except ValueError as e:
+                return self._err(404, str(e))
         if p == "/api/theme":
             from .theme import read_theme
 
@@ -385,24 +390,6 @@ def _clean_spec(body: dict) -> dict:
     if body.get("no_cache"):
         spec["no_cache"] = True
     return spec
-
-
-def preset_source(presets, pid: str) -> str:
-    """A self-contained starting point for the Code view: the preset as a subclass you can edit."""
-    cls = presets.REGISTRY.get(pid)
-    if cls is None:
-        raise ValueError("unknown preset")
-    body = inspect.getsource(cls)
-    name = cls.__name__
-    header = (
-        f"# Starting point: the '{cls.NAME}' preset. Edit build(), keep SCHEMA in step with what you use.\n"
-        f"# Save as a preset (Code view > Save as preset) and it appears in the gallery.\n"
-        f"from {cls.__module__} import *          # the helpers this preset uses\n"
-        f"from m2p_presets.core import P, Preset, ParamError\n\n"
-    )
-    body = re.sub(rf"^class {name}\(", f"class My{name}(", body, count=1, flags=re.M)
-    body = re.sub(r'ID, NAME, CATEGORY = "([^"]+)", "([^"]+)"', r'ID, NAME, CATEGORY = "my_\1", "My \2"', body, count=1)
-    return header + body
 
 
 def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:

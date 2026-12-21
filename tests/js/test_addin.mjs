@@ -62,6 +62,7 @@ async function main() {
     ok("gallery cards have thumbnails", thumbs >= 30, `${thumbs} with images`);
     await shot("01_gallery");
 
+    await page.click('#tabs [data-view="gallery"]');
     await page.type("#search", "eigen");
     const hits = await page.$$eval(".card .title", (t) => t.map((x) => x.textContent));
     ok("search filters", hits.length === 1 && hits[0].startsWith("Eigenvectors"), hits.join(","));
@@ -128,6 +129,57 @@ async function main() {
     const firstUC = deck3.indexOf("unit_circle");
     ok("new slides go after the selected animation, never inside it", firstUC === deck2.length && deck3[0] === "riemann_sum", deck3.join(","));
 
+    // ----- Slide tab: the animation in view, as code, following the selection
+    const tagsOf = () => page.evaluate(() => window.__ppt.slides.map((s) => ({ id: s.id, tags: s.tags })));
+    const sceneSlides = (all, uid) => all.filter((s) => s.tags.M2P_SCENE_UID === uid);
+    let all = await tagsOf();
+    const rUid = all[0].tags.M2P_SCENE_UID, uUid = all[firstUC].tags.M2P_SCENE_UID;
+    const rIdsBefore = sceneSlides(all, rUid).map((s) => s.id).join();
+    await page.click('#tabs [data-view="slide"]');
+    await page.evaluate((id) => window.__ppt.select([id]), sceneSlides(all, rUid)[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("class RiemannSum("), { timeout: 30000 });
+    const rCode = await page.$eval("#slide-editor", (e) => e.value);
+    ok("Slide tab shows the active slide's animation as code, with its values", /'counts': \[3(\.0)?, 9(\.0)?, 27(\.0)?\]/.test(rCode), rCode.slice(0, 80));
+    const where = await page.$eval("#slide-where", (e) => e.textContent);
+    ok("Slide tab says where you are in the animation", /step 2 of/.test(where), where);
+    const uSlides = sceneSlides(all, uUid);
+    await page.evaluate((id) => window.__ppt.select([id]), uSlides[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("class UnitCircle("), { timeout: 30000 });
+    ok("Slide tab follows the selection to another animation", true);
+    await page.$eval("#slide-editor", (e) => { e.value = e.value.replace(/'turns': [0-9.]+/, "'turns': 0.5"); e.dispatchEvent(new Event("input")); });
+    const dirtyTab = await page.$eval("#tab-slide", (e) => e.textContent);
+    ok("unsaved edits mark the tab and enable Update", dirtyTab === "Slide •" && !(await page.$eval("#slide-update", (b) => b.disabled)), dirtyTab);
+    await page.evaluate((id) => window.__ppt.select([id]), sceneSlides(all, rUid)[0].id);
+    await page.waitForFunction(() => !document.querySelector("#slide-moved").classList.contains("hidden"), { timeout: 30000 });
+    const kept = await page.$eval("#slide-editor", (e) => e.value.includes("'turns': 0.5"));
+    ok("moving away with unsaved edits keeps them and warns", kept);
+    await page.evaluate((id) => window.__ppt.select([id]), uSlides[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-moved").classList.contains("hidden"), { timeout: 30000 });
+    await shot("05b_slide_code");
+    await page.keyboard.down("Control"); await page.keyboard.press("Enter"); await page.keyboard.up("Control");
+    await page.waitForFunction(() => /Updated/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
+    all = await tagsOf();
+    const oldUC = new Set(uSlides.map((s) => s.id));
+    const nuHead = all.find((s) => s.tags.M2P_NAME === "Unit circle");
+    ok("Update (Ctrl+Enter) replaces only that animation's slides",
+       all.every((s) => !oldUC.has(s.id)) && sceneSlides(all, rUid).map((s) => s.id).join() === rIdsBefore && !!nuHead);
+    ok("updated slides are code, carrying the edited values", nuHead && nuHead.tags.M2P_KIND === "code" && JSON.parse(nuHead.tags.M2P_VALUES).turns === 0.5,
+       nuHead && nuHead.tags.M2P_VALUES);
+    const nuSlides = sceneSlides(all, nuHead.tags.M2P_SCENE_UID);
+    const sel = await page.evaluate(() => window.__ppt.selected);
+    ok("after Update you stay on the same step of the animation", sel[0] === nuSlides[Math.min(1, nuSlides.length - 1)].id, JSON.stringify(sel));
+    await page.waitForFunction(() => !/•/.test(document.querySelector("#tab-slide").textContent) && document.querySelector("#slide-editor").value.includes("'turns': 0.5"), { timeout: 30000 });
+    ok("the panel reloads the new slides' code, with nothing unsaved", true);
+    await page.$eval("#slide-editor", (e) => { e.value = e.value.replace("def build(self):", "def build(self):\n        undefined_name()"); e.dispatchEvent(new Event("input")); });
+    await page.click("#slide-update");
+    await page.waitForFunction(() => !document.querySelector("#slide-error").classList.contains("hidden"), { timeout: 60000 });
+    const serr = await page.$eval("#slide-error", (e) => e.textContent.split("\n")[0]);
+    ok("code errors in the Slide tab name the line, and change nothing", /line \d+: NameError/.test(serr) && (await tagsOf()).length === all.length, serr);
+    await page.click("#slide-revert");
+    await page.evaluate(() => window.__ppt.select([]));
+    await page.waitForFunction(() => !document.querySelector("#slide-empty").classList.contains("hidden"), { timeout: 30000 });
+    ok("with nothing selected the Slide tab offers to add an animation", true);
+
     // ----- deck view
     await page.click('#tabs [data-view="deck"]');
     await page.waitForFunction(() => document.querySelectorAll("#deck-list .scene").length === 2, { timeout: 30000 });
@@ -157,8 +209,8 @@ async function main() {
     const rerSpecs = posted.filter((p) => p.options && p.options.preview === "none");
     ok("re-render sends the deck's theme and 4:3 size", rerSpecs.length === 2 && rerSpecs.every((p) => p.theme.background === "#FFFFFF" && p.options.slide_w === 9144000),
        JSON.stringify(rerSpecs.map((p) => [p.theme.background, p.options.slide_w])));
-    const deck4 = await page.evaluate(() => window.__ppt.slides.map((s) => s.tags.M2P_PRESET || null));
-    ok("order is kept after re-rendering", deck4[0] === "riemann_sum" && deck4.indexOf("unit_circle") > 0, deck4.join(","));
+    const deck4 = await page.evaluate(() => window.__ppt.slides.map((s) => s.tags.M2P_NAME || null));
+    ok("order is kept after re-rendering", deck4[0] === "Riemann sum" && deck4.indexOf("Unit circle") > 0, deck4.join(","));
     await shot("08_deck_after");
 
     // ----- code view: preview + insert + save as preset
@@ -178,7 +230,7 @@ async function main() {
     const n0 = await page.evaluate(() => window.__ppt.slides.length);
     await page.click("#code-insert");
     await page.waitForFunction((n) => window.__ppt.slides.length > n, { timeout: 120000 }, n0);
-    const codeTags = await page.evaluate(() => window.__ppt.slides.find((s) => s.tags.M2P_KIND === "code").tags);
+    const codeTags = await page.evaluate(() => window.__ppt.slides.find((s) => s.tags.M2P_SCENE === "Dots").tags);
     ok("code slides embed their source", codeTags.M2P_SOURCE_GZ_B64.length > 40 && codeTags.M2P_SCENE === "Dots");
     await page.$eval("#code-editor", (e) => { e.value = "from manim import *\nclass Broken(Scene):\n    def construct(self):\n        c = Circle()\n        self.play(Create(Circl()))\n"; });
     await page.click("#code-preview");

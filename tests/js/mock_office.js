@@ -3,7 +3,12 @@
  * add-in's metadata round trip (insert -> read tags -> edit -> replace) is tested on real files. */
 (() => {
   const NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main";
-  const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null };
+  const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null, handlers: {} };
+  // what PowerPoint does when the person clicks another slide: select it and fire the event
+  state.select = (ids) => {
+    state.selected = [...ids];
+    (state.handlers.documentSelectionChanged || []).forEach((fn) => fn({ type: "documentSelectionChanged" }));
+  };
   window.__actions = {};
 
   async function parsePptx(b64) {
@@ -90,6 +95,7 @@
     HostType: { PowerPoint: "PowerPoint" },
     FileType: { Compressed: "compressed" },
     AsyncResultStatus: { Succeeded: "succeeded", Failed: "failed" },
+    EventType: { DocumentSelectionChanged: "documentSelectionChanged" },
     onReady: () => Promise.resolve({ host: "PowerPoint", platform: "PC" }),
     actions: { associate: (name, fn) => { window.__actions[name] = fn; } },
     addin: { showAsTaskpane: () => Promise.resolve() },
@@ -97,6 +103,7 @@
       requirements: { isSetSupported: (set, v) => set === "PowerPointApi" && Number(v) <= 1.5 },
       officeTheme: { bodyBackgroundColor: "#ffffff" },
       document: {
+        addHandlerAsync: (type, fn) => { (state.handlers[type] = state.handlers[type] || []).push(fn); },
         settings: {
           get: (k) => (k in state.settings ? state.settings[k] : null),
           set: (k, v) => { state.settings[k] = v; },

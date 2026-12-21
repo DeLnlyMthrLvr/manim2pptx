@@ -19,8 +19,6 @@ scratch/
 # Node (task-pane tests)
 node_modules/
 
-# Third-party schema sources (clone python-pptx here for tools/validate.py)
-tools/pptx-src/
 tools/oxval/bin/
 tools/oxval/obj/
 

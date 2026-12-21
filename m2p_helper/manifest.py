@@ -114,6 +114,13 @@ def build_manifest(base_url: str, catalog: dict) -> str:
             "edit",
             [
                 button(
+                    "SlideCode",
+                    "Slide code",
+                    "Show the code of the animation on the slide in view; edit it and update its slides in place.",
+                    "code",
+                    "showSlide",
+                ),
+                button(
                     "EditSel",
                     "Edit selected",
                     "Reopen the animation on the selected slide with its saved settings; change them and update the slides in place.",

@@ -105,7 +105,7 @@ details.group .fields { padding: 2px 10px 10px; }
 .toggle { display: flex; align-items: center; gap: 8px; font-weight: 400 !important; cursor: pointer; }
 
 /* ---------- code */
-#code-editor { width: 100%; min-height: 320px; font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.45;
+#code-editor, #slide-editor { width: 100%; min-height: 320px; font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.45;
   padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); tab-size: 4; white-space: pre; }
 
 /* ---------- deck */
@@ -123,3 +123,13 @@ details.group .fields { padding: 2px 10px 10px; }
 }
 .hint input[type=text] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; margin-left: 4px; }
 .stage img { object-fit: contain; }
+
+/* Slide view */
+#slide-editor { min-height: 360px; }
+.slide-head { display: flex; align-items: flex-start; gap: 8px; }
+.slide-head h2 { margin-bottom: 2px; }
+#slide-pick { margin: 6px 0 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+#slide-moved { margin: 6px 0; display: flex; gap: 8px; align-items: center; justify-content: space-between;
+  color: var(--warn); font-size: 12px; border: 1px solid var(--warn); border-radius: var(--radius); padding: 6px 8px; }
+#slide-error { white-space: pre-wrap; color: var(--bad); }
+#slide-stage { margin-top: 8px; }
