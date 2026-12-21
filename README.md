@@ -100,6 +100,7 @@ m2p open        # studio: the same interface in a browser, downloads .pptx files
 m2p serve       # run the helper in the foreground (what the login item runs)
 m2p update      # pull, reinstall if needed, refresh the ribbon, restart the helper
 m2p restart     # restart the background helper
+m2p repair d.pptx --from folder   # store helper files in a deck made before 0.3.1
 m2p manifest    # regenerate the manifest, e.g. after --port 9000 or new presets
 m2p uninstall   # undo everything setup did
 ```
@@ -124,12 +125,21 @@ The editor knows Python: syntax colours, the file's own line numbers, Enter afte
 spaces, Tab and Shift+Tab indent and outdent, brackets close and match, Ctrl/Cmd+Z undoes, Ctrl/Cmd+F
 searches, and names from Manim and the preset helpers complete as you type.
 
-**Helper files.** Code often imports shared code from a file next to it (`from talk import *`). Such files
-are stored with the slides, so the animation re-renders on any computer and from Live code; in VS Code they
-sit next to the animation's file, and saving one updates the slides too. Decks made before 0.3.1 lack them:
-put the files in `~/.manim2pptx/lib`, the library folder, which every code animation can import from.
-Pictures and data files the code reads are not stored: keep them where the code expects them, for
-example in the library folder with paths relative to the helper file.
+**Everything an animation needs travels with its slides.** Code often imports shared code from a file next
+to it (`from talk import *`) and reads pictures or data from its folder. Those helper files and data files
+are stored with the slides, so the animation re-renders on any computer, from Live code, and for colleagues;
+in VS Code the helpers sit next to the animation's file, and saving one updates the slides too. Files are
+stored up to 12 MB per animation (pictures add their size to the deck). Paths should be relative to the
+code's own file (`os.path.dirname(__file__)`), not absolute.
+
+Decks made before 0.3.1 lack these files. Close the deck in PowerPoint and run once:
+
+```bash
+m2p repair deck.pptx --from folder/with/the/helpers     # --no-files: helpers only, pictures stay outside
+```
+
+The library folder `~/.manim2pptx/lib` is also on every code animation's import path, for helpers you share
+across decks.
 
 **VS Code.** The **VS Code** button opens the animation as a file in VS Code, at the lines behind the slide
 in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the
@@ -257,6 +267,7 @@ python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitud
    | `M2P_KIND`, `M2P_PRESET`, `M2P_VALUES` | Preset and the values it was made with |
    | `M2P_SOURCE_GZ_B64`, `M2P_SCENE`, `M2P_PARAMS` | Code scenes: compressed source and parameters |
    | `M2P_DEPS_GZ_B64` | Helper modules the code imports (`{name: source}`, compressed) |
+   | `M2P_FILES_GZ_B64` | Data files it read from its folders (`{relative path: base64}`, compressed) |
    | `M2P_THEME`, `M2P_OPTIONS`, `M2P_ENGINE` | Look, compile options, helper version |
 
 The output passes the ECMA-376 schema check (`tools/validate.py`).
@@ -333,7 +344,7 @@ request that changes what users see, and list the changes in [CHANGELOG.md](CHAN
 | Certificate warning | Open `https://localhost:8765/studio` in Safari (macOS) or Edge (Windows). A warning there means the certificate isn't trusted; run `m2p setup` again. |
 | "LaTeX could not typeset a label" | Check the LaTeX field; `m2p status` warns if LaTeX or `dvisvgm` is missing. |
 | Certificate expiring | `m2p status` shows the days left; `m2p setup` renews it. |
-| "The code imports 'talk', which is not installed" | Put `talk.py` (your helper file) in `~/.manim2pptx/lib` and Update again. |
+| "The code imports 'talk', which is not installed" | A deck made before 0.3.1: `m2p repair deck.pptx --from <folder with talk.py>` (or put `talk.py` in `~/.manim2pptx/lib`). |
 | "The code reads a file that is not on this computer" | A picture or data file the code loads is missing; put it where the message says. |
 | New features don't show up after a `git pull` | `m2p update`, then quit and reopen PowerPoint. `m2p status` says if the running helper isn't the code in your clone. |
 

@@ -3,7 +3,8 @@
  * add-in's metadata round trip (insert -> read tags -> edit -> replace) is tested on real files. */
 (() => {
   const NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main";
-  const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null, handlers: {} };
+  const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null, handlers: {}, bytesRead: 0, heavyRead: 0 };
+  const HEAVY = new Set(["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"]);
   // what PowerPoint does when the person clicks another slide: select it and fire the event
   state.select = (ids) => {
     state.selected = [...ids];
@@ -42,16 +43,33 @@
   }
 
   function slideProxy(s, queue) {
-    return {
+    // one proxy per slide per PowerPoint.run, as Office returns the same objects after a load
+    queue.proxies = queue.proxies || new Map();
+    if (queue.proxies.has(s)) return queue.proxies.get(s);
+    const proxy = {
       get id() { return s.id; },
       tags: {
-        load() {},
-        get items() { return Object.entries(s.tags).map(([key, value]) => ({ key, value })); },
+        _keysOnly: false,
+        // like Office: load("items/key") gives keys without values; the bytes of values read are counted
+        load(what) { this._keysOnly = typeof what === "string" && !what.includes("value"); },
+        get items() {
+          return Object.entries(s.tags).map(([key, value]) => {
+            if (!this._keysOnly) { state.bytesRead += value.length; if (HEAVY.has(key)) state.heavyRead += value.length; }
+            return this._keysOnly ? { key } : { key, value };
+          });
+        },
+        getItemOrNullObject(key) {
+          const v = s.tags[key.toUpperCase()];
+          return { load() {}, get isNullObject() { return v === undefined; },
+                   get value() { if (v !== undefined) { state.bytesRead += v.length; if (HEAVY.has(key.toUpperCase())) state.heavyRead += v.length; } return v; } };
+        },
         delete(key) { queue.push(() => { delete s.tags[key]; }); },
         add(key, value) { queue.push(() => { s.tags[key.toUpperCase()] = value; }); },
       },
       delete() { queue.push(() => { state.slides = state.slides.filter((x) => x !== s); state.log.push(["delete", s.id]); }); },
     };
+    queue.proxies.set(s, proxy);
+    return proxy;
   }
 
   function collection(getItems) {

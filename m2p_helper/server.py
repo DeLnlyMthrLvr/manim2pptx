@@ -412,6 +412,10 @@ def _clean_spec(body: dict) -> dict:
         if not isinstance(deps, dict) or sum(len(str(v)) for v in deps.values()) > 2_000_000:
             raise ValueError("deps must be a few helper modules: {name: source}")
         spec["deps"] = {str(k): str(v) for k, v in deps.items()}
+        files = body.get("files") or {}
+        if not isinstance(files, dict) or sum(len(str(v)) for v in files.values()) > 40_000_000:
+            raise ValueError("files must be {relative path: base64}, at most about 30 MB")
+        spec["files"] = {str(k): str(v) for k, v in files.items()}
     opts = spec["options"]
     allowed = {"pacing", "mode", "slide_w", "slide_h", "fps", "preview", "compile", "preview_width", "anim_width"}
     spec["options"] = {k: v for k, v in opts.items() if k in allowed}

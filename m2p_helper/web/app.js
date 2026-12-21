@@ -474,6 +474,7 @@ const App = {
       if (ed.value.trim() && ed.value !== BLANK_SCENE && !confirm("Replace the code in the editor?")) return;
       this.ed.code.load(id ? (await API.source(id)).source : BLANK_SCENE);
       this.codeDeps = {};
+      this.codeFiles = {};
       store.set("code", ed.value);
     };
     const run = (mode) => this.codeJob(mode);
@@ -496,7 +497,7 @@ const App = {
     const opts = { pacing: "click", ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
     return { kind: "code", source: $("#code-editor").value, scene: $("#code-scene").value.trim() || null,
-             values: {}, theme: this.themeFor(), options: opts, deps: this.codeDeps || {} };
+             values: {}, theme: this.themeFor(), options: opts, deps: this.codeDeps || {}, files: this.codeFiles || {} };
   },
   async codeJob(mode) {
     const err = $("#code-error");
@@ -652,6 +653,7 @@ const App = {
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
     this.sv.original = "";
     this.sv.deps = {};
+    this.sv.files = {};
     this.sv.depsSaved = "{}";
     this.ed.slide.load("# Loading this animation's code…");
     try {
@@ -661,8 +663,10 @@ const App = {
         this.sv.original = r.source;
         this.sv.sceneName = r.scene;
       } else {
-        this.sv.original = await gunzipB64(sc.sourceGz);
-        this.sv.deps = await depsOf(sc);
+        const st = await stored(sc);
+        this.sv.original = st.source;
+        this.sv.deps = st.deps;
+        this.sv.files = st.files;
         this.sv.depsSaved = JSON.stringify(this.sv.deps);
         this.sv.sceneName = sc.scene || null;
         if (!this.sv.original) throw new Error("This animation has no code stored in it (its metadata was removed).");
@@ -738,7 +742,8 @@ const App = {
     const name = this.sv.sceneName && new RegExp(`^class ${this.sv.sceneName}\\b`, "m").test(source) ? this.sv.sceneName : null;
     const opts = { pacing: (sc.options || {}).pacing || (sc.kind === "preset" ? "markers" : "click"), ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
-    return { kind: "code", source, scene: name, values: {}, theme: this.sceneTheme(sc), options: opts, deps: this.sv.deps || {} };
+    return { kind: "code", source, scene: name, values: {}, theme: this.sceneTheme(sc), options: opts,
+             deps: this.sv.deps || {}, files: this.sv.files || {} };
   },
   async previewSlide() {
     if (!this.sv.scene) return;
@@ -912,8 +917,10 @@ const App = {
   },
   async editScene(sc) {
     if (sc.kind === "preset") return this.openPreset(sc.preset, sc.values, sc);
-    this.ed.code.load(await gunzipB64(sc.sourceGz));
-    this.codeDeps = await depsOf(sc);
+    const st = await stored(sc);
+    this.ed.code.load(st.source);
+    this.codeDeps = st.deps;
+    this.codeFiles = st.files;
     $("#code-scene").value = sc.scene;
     this.show("code");
     this.notice("This animation was made from code. Edit it here and Insert; then delete the old slides from the Deck view.");
@@ -927,7 +934,7 @@ const App = {
         const spec = sc.kind === "preset"
           ? { kind: "preset", preset: sc.preset, values: sc.values, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "markers", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } }
-          : { kind: "code", source: await gunzipB64(sc.sourceGz), deps: await depsOf(sc), scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
+          : { kind: "code", ...(await stored(sc)), scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "click", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } };
         const job = await API.run(spec, (j) => { fill.style.width = `${Math.round(((done + (j.progress || 0)) / list.length) * 100)}%`; });
         const { pptx_b64 } = await API.pptx(job.id);
@@ -1113,9 +1120,12 @@ function download(b64, filename) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-/** Helper modules stored with an animation's slides ({name: source}). */
-async function depsOf(sc) {
-  try { return sc.depsGz ? JSON.parse(await gunzipB64(sc.depsGz)) : {}; } catch (e) { return {}; }
+/** What a code animation's slides carry: its code, the helper modules it imports ({name: source}) and the
+ *  data files it reads ({relative path: base64}). Read on demand: with pictures these tags are large. */
+async function stored(sc) {
+  const h = await PPT.heavy(sc);
+  const json = async (b64) => { try { return b64 ? JSON.parse(await gunzipB64(b64)) : {}; } catch (e) { return {}; } };
+  return { source: await gunzipB64(h.M2P_SOURCE_GZ_B64), deps: await json(h.M2P_DEPS_GZ_B64), files: await json(h.M2P_FILES_GZ_B64) };
 }
 async function gunzipB64(b64) {
   if (!b64) return "";

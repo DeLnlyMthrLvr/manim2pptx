@@ -9,7 +9,6 @@ import base64
 import contextlib
 import hashlib
 import importlib.util
-import inspect
 import json
 import os
 import re
@@ -61,11 +60,6 @@ LIB_DIR = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx")) / "lib" 
 _job_paths: list[str] = []  # folders put on sys.path for the job in progress
 
 
-def _code_folders(d: Path | None = None) -> list[Path]:
-    """Where a code scene's helper modules are looked up: its own folder (stored helpers), then the library."""
-    return [x for x in (d, LIB_DIR) if x is not None]
-
-
 def _fresh_imports(folders: list[Path], names) -> None:
     """Workers live on between jobs: forget helper modules imported before, so edits to them take effect."""
     roots = [str(f.resolve()) for f in folders if f.exists()]
@@ -75,17 +69,30 @@ def _fresh_imports(folders: list[Path], names) -> None:
             del sys.modules[name]
 
 
-def _load_code(source: str, scene: str | None, deps: dict | None = None):
+def _write_files(d: Path, files: dict) -> None:
+    """Data files stored with the slides ({relative path: base64}), back in place next to the code."""
+    for rel, b64 in (files or {}).items():
+        target = (d / rel).resolve()
+        if d.resolve() not in target.parents:  # no ../ or absolute paths out of the folder
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(b64))
+
+
+def _load_code(source: str, scene: str | None, deps: dict | None = None, files: dict | None = None, extra=()):
     """Import user code from a temp file (so inspect can find its source) and pick the scene.
 
-    `deps`: helper modules stored with the slides ({name: source}); written next to the code so imports work."""
+    `deps`: helper modules stored with the slides ({name: source}), `files`: data files they read
+    ({relative path: base64}); both are written next to the code so imports and reads work.
+    `extra`: more folders to find helpers and data in (m2p repair)."""
     from manim import Scene
 
     d = Path(tempfile.mkdtemp(prefix="m2p_code_"))
     for dep, text in (deps or {}).items():
         if re.fullmatch(r"[A-Za-z_]\w*", dep):
             (d / f"{dep}.py").write_text(str(text), encoding="utf-8")
-    folders = _code_folders(d)
+    _write_files(d, files)
+    folders = [d, *[Path(x) for x in extra], LIB_DIR]
     _fresh_imports(folders, set(deps or {}))
     for f in reversed(folders):
         sys.path.insert(0, str(f))
@@ -107,21 +114,23 @@ def _load_code(source: str, scene: str | None, deps: dict | None = None):
         cls = getattr(mod, scene, None)
         if cls is None:
             raise JobError(f"no scene called {scene} in the code (found: {', '.join(c.__name__ for c in scenes)})")
+        cls._m2p_folders = folders
         return cls
     if len(scenes) != 1:
         raise JobError(
             "the code must define exactly one Scene, or name the one to use"
             f" (found {len(scenes)}: {', '.join(c.__name__ for c in scenes)})"
         )
+    scenes[0]._m2p_folders = folders
     return scenes[0]
 
 
 def _missing_module(e: ModuleNotFoundError) -> str:
     name = (e.name or "").split(".")[0] or "a module"
     return (
-        f"the code imports '{name}', which is not installed and not stored with these slides. If it is a file of "
-        f"yours ({name}.py), put it in {LIB_DIR} and Update again: animations made from now on store such "
-        "files with their slides."
+        f"the code imports '{name}', which is not installed and not stored with these slides (they were made before "
+        f"manim2pptx 0.3.1). Store it in the deck once: close the deck and run `m2p repair <deck.pptx> --from "
+        f"<folder with {name}.py>`. Or put {name}.py in {LIB_DIR}."
     )
 
 
@@ -129,12 +138,17 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     """Run one job; whatever it puts on sys.path is taken off again afterwards."""
     try:
         return _run(spec, progress)
-    finally:  # leave nothing behind for the next job in this worker: no folders on sys.path, no helper modules
-        _fresh_imports([Path(p) for p in _job_paths], ())
-        while _job_paths:
-            p = _job_paths.pop()
-            if p in sys.path:
-                sys.path.remove(p)
+    finally:
+        cleanup()
+
+
+def cleanup() -> None:
+    """Leave nothing behind for the next job in this process: no folders on sys.path, no helper modules."""
+    _fresh_imports([Path(p) for p in _job_paths], ())
+    while _job_paths:
+        p = _job_paths.pop()
+        if p in sys.path:
+            sys.path.remove(p)
 
 
 def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
@@ -187,7 +201,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         with contextlib.suppress(KeyError, IndexError, ValueError):
             notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
     else:
-        cls = _load_code(spec.get("source", ""), spec.get("scene") or None, spec.get("deps"))
+        cls = _load_code(spec.get("source", ""), spec.get("scene") or None, spec.get("deps"), spec.get("files"))
         # values baked into the code (a preset turned into code) count like form values: title, tags
         values = {**dict(getattr(cls, "PARAMS", None) or {}), **values}
         pacing = opts.get("pacing") or "click"
@@ -204,8 +218,8 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
 
     progress("recording", 0.1)
     try:
-        code_dir = Path(inspect.getsourcefile(cls)).parent if spec.get("kind") == "code" else None
-        ir = record_scene(cls, fps=fps, params=params, dep_folders=_code_folders(code_dir) if code_dir else [])
+        folders = getattr(cls, "_m2p_folders", []) if spec.get("kind") == "code" else []
+        ir = record_scene(cls, fps=fps, params=params, dep_folders=folders)
     except JobError:
         raise
     except ValueError as e:
@@ -300,6 +314,7 @@ def cache_key(spec: dict) -> str:
     import manim2pptx
 
     fields = {k: spec.get(k) for k in ("kind", "preset", "source", "scene", "values", "theme", "options", "deps")}
+    fields["files"] = hashlib.sha256(json.dumps(spec.get("files") or {}, sort_keys=True).encode()).hexdigest()
     if spec.get("kind") == "code":  # helper files in the library count too: editing one must not hit the cache
         from manim2pptx.deps import local_dependencies
 

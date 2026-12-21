@@ -74,26 +74,51 @@ const PPT = (() => {
     });
   }
 
+  // Small tags, read whenever the panel follows the selection. The large ones (code, helper modules, data
+  // files: megabytes with pictures) are read only for the animation being edited or re-rendered (heavy()).
+  const LIGHT = ["M2P_SCENE_UID", "M2P_INDEX", "M2P_SLIDE_COUNT", "M2P_LINE", "M2P_KIND", "M2P_PRESET", "M2P_NAME",
+                 "M2P_VALUES", "M2P_PARAMS", "M2P_THEME", "M2P_OPTIONS", "M2P_SCENE", "M2P_ENGINE", "M2P_VERSION"];
+  const HEAVY = ["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"];
+
   /** Every manim2pptx animation in the deck: slides grouped by M2P_SCENE_UID, in deck order. */
   async function scenes() {
     return PowerPoint.run(async (ctx) => {
       const slides = ctx.presentation.slides;
       slides.load("items/id");
       await ctx.sync();
-      slides.items.forEach((s) => s.tags.load("items/key,items/value"));
+      slides.items.forEach((s) => s.tags.load("items/key"));
+      await ctx.sync();
+      const wanted = slides.items.map((s) => {
+        const keys = new Set(s.tags.items.map((t) => t.key.toUpperCase()));
+        if (!keys.has("M2P_SCENE_UID")) return null;
+        const m = {};
+        LIGHT.filter((k) => keys.has(k)).forEach((k) => { m[k] = s.tags.getItemOrNullObject(k); m[k].load("value"); });
+        return m;
+      });
       await ctx.sync();
       const byUid = new Map();
       slides.items.forEach((s, index) => {
+        const w = wanted[index];
+        if (!w) return;
         const tags = {};
-        s.tags.items.forEach((t) => { tags[t.key.toUpperCase()] = t.value; });
+        Object.entries(w).forEach(([k, item]) => { if (!item.isNullObject) tags[k] = item.value; });
         const uid = tags.M2P_SCENE_UID;
-        if (!uid) return;
-        if (!byUid.has(uid)) byUid.set(uid, { uid, slides: [], meta: null });
+        if (!byUid.has(uid)) byUid.set(uid, { uid, slides: [], meta: null, metaId: null });
         const sc = byUid.get(uid);
         sc.slides.push({ id: s.id, index, line: Number(tags.M2P_LINE) || 0 }); // line of the code behind it
-        if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) sc.meta = tags;
+        if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = s.id; }
       });
       return [...byUid.values()].filter((s) => s.meta).map(describe);
+    });
+  }
+
+  /** The large tags of one animation (its first slide): code, helper modules, data files. */
+  async function heavy(sc) {
+    return PowerPoint.run(async (ctx) => {
+      const tags = ctx.presentation.slides.getItem(sc.metaId).tags;
+      const items = Object.fromEntries(HEAVY.map((k) => { const t = tags.getItemOrNullObject(k); t.load("value"); return [k, t]; }));
+      await ctx.sync();
+      return Object.fromEntries(Object.entries(items).map(([k, t]) => [k, t.isNullObject ? "" : t.value]));
     });
   }
 
@@ -101,10 +126,10 @@ const PPT = (() => {
     const m = sc.meta;
     const parse = (s, d) => { try { return s ? JSON.parse(s) : d; } catch (e) { return d; } };
     return {
-      uid: sc.uid, slides: sc.slides, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
+      uid: sc.uid, slides: sc.slides, metaId: sc.metaId, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
       kind: m.M2P_KIND || (m.M2P_PRESET ? "preset" : "code"), preset: m.M2P_PRESET || null,
       name: m.M2P_NAME || m.M2P_SCENE || "Animation", values: parse(m.M2P_VALUES || m.M2P_PARAMS, {}),
-      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}), sourceGz: m.M2P_SOURCE_GZ_B64 || "", depsGz: m.M2P_DEPS_GZ_B64 || "",
+      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}),
       scene: m.M2P_SCENE || "", engine: m.M2P_ENGINE || m.M2P_VERSION || "",
       complete: sc.slides.length === Number(m.M2P_SLIDE_COUNT || sc.slides.length),
     };
@@ -215,6 +240,6 @@ const PPT = (() => {
     });
   }
 
-  return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, selectedScene,
+  return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
            selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
 })();

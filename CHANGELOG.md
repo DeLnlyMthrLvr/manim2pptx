@@ -5,6 +5,16 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.3.2 (2026-12-21)
+
+- Data files travel too: pictures and data a code animation reads from its own folders are recorded and
+  stored with its slides (`M2P_FILES_GZ_B64`, up to 12 MB per animation), and written back next to the
+  code when it re-renders. Decks are now self-contained.
+- `m2p repair deck.pptx --from <folder>`: stores helper modules and data files in a deck made before this,
+  without changing its slides (`--no-files` for helpers only). The error for a missing module points to it.
+- The side panel reads an animation's code, helpers and files only when it opens or re-renders that
+  animation; following the selection reads small tags only (it used to read every animation's code).
+
 ## 0.3.1 (2026-12-21)
 
 - Helper modules travel with the slides: local `.py` files a scene imports (`from talk import *`) are found
