@@ -128,8 +128,10 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
             notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
     else:
         cls = _load_code(spec.get("source", ""), spec.get("scene") or None)
+        # values baked into the code (a preset turned into code) count like form values: title, tags
+        values = {**dict(getattr(cls, "PARAMS", None) or {}), **values}
         pacing = opts.get("pacing") or "click"
-        name = cls.__name__
+        name = getattr(cls, "NAME", "") or cls.__name__
         notes = (cls.__doc__ or "").strip()
     params = dict(values, _theme=theme)
     # frame rate by purpose: the slides need smooth motion, a still preview only the end state

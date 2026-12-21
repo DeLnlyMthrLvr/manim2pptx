@@ -3,6 +3,19 @@
 Versions follow semantic versioning: 0.x while the add-in is being tested in real PowerPoint.
 The version lives in `pyproject.toml` and `m2p_helper/__init__.py`; keep them equal.
 
+## Unreleased
+
+- Slide tab: follows the slide in view and shows its animation as Manim code (presets with their values
+  baked in as `PARAMS`); Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping
+  you on the same step. Unsaved edits survive moving to another slide. Ribbon button: Slide code.
+- Helper: `POST /api/scene-source`; code scenes made from presets keep their values, title and name.
+- Fix: previews in one panel could cancel previews in another open panel, and a Preview click could
+  cancel a waiting Update or Insert in the Code view.
+- Fix: a preset opened right after the panel loaded (e.g. from the ribbon) could fail with
+  "Unknown animation", because "ready" showed before the preset list had arrived.
+- Tests: the Office schemas are now in `tests/schemas/`, so schema checks run from a fresh clone;
+  11 new side-panel checks for the Slide tab (44 in all), and generator tests for all 36 presets.
+
 ## 0.2.0 (2026-12-21)
 
 First full add-in and helper.

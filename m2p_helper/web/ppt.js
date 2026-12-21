@@ -112,10 +112,23 @@ const PPT = (() => {
 
   /** Scene that contains the (first) selected slide, or null. */
   async function selectedScene() {
+    return (await selectedScenes()).scenes[0] || null;
+  }
+
+  /** The selected slides and every animation they touch, in deck order. */
+  async function selectedScenes() {
     const ids = await selectedSlideIds();
-    if (!ids.length) return null;
+    if (!ids.length) return { ids, scenes: [] };
     const all = await scenes();
-    return all.find((s) => s.slides.some((x) => ids.includes(x.id))) || null;
+    return { ids, scenes: all.filter((s) => s.slides.some((x) => ids.includes(x.id))) };
+  }
+
+  /** Call `cb` whenever the selection changes (the slide in view, in Normal view). Returns false if unsupported. */
+  function onSelectionChanged(cb) {
+    try {
+      Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, () => cb());
+      return true;
+    } catch (e) { return false; }
   }
 
   /** Insert compiled slides after the selection (or at the end); returns the new slides' ids. */
@@ -160,14 +173,16 @@ const PPT = (() => {
     });
   }
 
-  /** Swap a scene's slides for new ones: insert after its last slide, then delete the old block. */
-  async function replace(scene, pptxB64) {
+  /** Swap a scene's slides for new ones: insert after its last slide, then delete the old block.
+   *  `keep` = position within the animation to leave selected (the slide you were on), default the first. */
+  async function replace(scene, pptxB64, keep = 0) {
     const lastId = scene.slides[scene.slides.length - 1].id;
     const fresh = await insert(pptxB64, lastId);
     await PowerPoint.run(async (ctx) => {
       scene.slides.forEach((s) => ctx.presentation.slides.getItem(s.id).delete());
       await ctx.sync();
     });
+    if (keep > 0 && fresh.length) await selectSlides([fresh[Math.min(keep, fresh.length - 1)]]).catch(() => {});
     return fresh;
   }
 
@@ -201,5 +216,5 @@ const PPT = (() => {
   }
 
   return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, selectedScene,
-           insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
+           selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
 })();

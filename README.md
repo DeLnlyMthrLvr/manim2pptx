@@ -97,6 +97,15 @@ m2p uninstall   # undo everything setup did
 
 **The ribbon.** The Manim tab has one menu per subject; picking a preset opens its form directly.
 **Gallery** shows every preset with thumbnails and search. **From code** opens the code editor.
+**Slide code** opens the Slide tab.
+
+**The Slide tab** follows the slide in view. When that slide belongs to an animation, the tab shows the
+animation's complete Manim code: for a preset, the preset's own code with your values filled in at the
+top as `PARAMS`. Edit anything, values or the animation itself, and press **Update slides** (Ctrl+Enter).
+Only that animation's slides are replaced, and you stay on the same step of it. If you move to another
+slide with unsaved edits, the tab keeps them and says so. When several animations are selected, pick
+one from the chips above the editor. Once updated from code, an animation stays code; **Form** is
+offered for animations that are still presets.
 
 **Forms.** Every field has a sensible default, so Insert works immediately. Maths fields take what
 you would write by hand: `0.3x^2 + 2x`, `sin(2 pi x)`, `e^(-x^2/2)`, `1e-3`. Mistakes appear under the
@@ -111,6 +120,7 @@ with **Match deck theme**; 4:3 decks work). *Dark (3Blue1Brown)*, *Light* and *C
 
 | Button | What it does |
 | --- | --- |
+| Slide code | Opens the Slide tab: the code of the animation in view, editable, with Update in place. |
 | Edit selected | Select any slide of an animation; its form opens with the saved values. *Update slides* replaces it in place. |
 | Re-render | Rebuilds the selected animation, for example after changing the deck's theme. |
 | Animations in deck | Lists every animation: edit, re-render, select its slides, delete it. Flags ones drawn with an old theme. |
@@ -244,7 +254,8 @@ like any script.
 | `GET /jobs/{id}/pptx` | The finished .pptx |
 | `POST /validate` | Check values without rendering |
 | `POST /theme` | Read theme and slide size from a .pptx |
-| `GET /source/{id}` | A preset as editable source |
+| `GET /source/{id}` | A preset as an editable template |
+| `POST /scene-source` | One animation as code: a preset with its values baked in |
 | `GET`, `POST /user-presets` | List or save your presets |
 | `POST /cancel-group` | Cancel superseded previews |
 
@@ -269,7 +280,7 @@ and checks the slides that result. Set `CHROME=/path/to/chrome` if Chrome is not
 | --- | --- |
 | Gallery thumbnails | `python -m m2p_helper.thumbs` |
 | Ribbon icons | `python -m m2p_helper.icons` |
-| Schema check of a deck | `python tools/validate.py out.pptx` (clone python-pptx into `tools/pptx-src` for the XSDs) |
+| Schema check of a deck | `python tools/validate.py out.pptx` (schemas in `tests/schemas/`) |
 | Test and stress decks | `python tools/build_test_deck.py`, `python tools/build_stress_deck.py` |
 
 **Layout.** `manim2pptx/`: recorder, DrawingML writer, compiler. `m2p_presets/core.py`: the preset

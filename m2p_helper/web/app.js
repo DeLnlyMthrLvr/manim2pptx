@@ -20,6 +20,8 @@ const store = {
   set(k, v) { try { localStorage.setItem("m2p." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
 };
 
+// Jobs in one group replace each other while queued; the id keeps two open panels from cancelling each other's.
+const PANEL = Math.random().toString(36).slice(2, 10);
 const GROUP_ORDER = ["Basic", "Custom", "Style", "Camera", "Timing", "Advanced", "Slide"];
 const STAGES = { queued: "Waiting for a worker…", starting: "Starting…", preparing: "Preparing…", recording: "Recording the animation…",
                  preview: "Drawing the preview…", compiling: "Building slides…", done: "Done" };
@@ -27,6 +29,7 @@ const STAGES = { queued: "Waiting for a worker…", starting: "Starting…", pre
 const App = {
   catalog: null, byId: {}, preset: null, values: {}, errors: {}, editing: null,
   studio: false, deckTheme: null, slide: null, previewCtl: null, busy: false,
+  sv: { uid: null, scene: null, original: "", sceneName: null, keep: 0, selKey: null, syncing: false },
 
   // ------------------------------------------------------------------ start-up
   async init() {
@@ -36,13 +39,17 @@ const App = {
     this.bindCode();
     this.bindDeck();
     this.bindSettings();
+    this.bindSlide();
     document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && this.view === "form") { e.preventDefault(); this.insert(); }
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+      if (this.view === "form") { e.preventDefault(); this.insert(); }
+      if (this.view === "slide") { e.preventDefault(); this.updateSlide(); }
     });
     const info = await PPT.ready().catch(() => ({ host: null }));
     this.inPPT = PPT.inPowerPoint();
     $("#opt-theme").value = store.get("look", this.inPPT ? "deck" : "dark");
     if (this.inPPT) {
+      $("#tab-slide").classList.remove("hidden");
       try { if (Office.context.officeTheme && isDark(Office.context.officeTheme.bodyBackgroundColor)) document.documentElement.classList.add("dark"); } catch (e) { /* */ }
       this.deckTheme = PPT.docSettings.get("m2p.theme");
       this.slide = PPT.docSettings.get("m2p.slide");
@@ -66,14 +73,14 @@ const App = {
     const hash = new URLSearchParams(location.hash.slice(1));
     if (hash.get("preset")) this.openPreset(hash.get("preset"));
     else if (hash.get("view")) this.show(hash.get("view"));
+    else if (this.inPPT) this.show("slide");
+    if (this.inPPT) this.trackSelection();
   },
 
   async connect() {
     const st = $("#status");
     try {
       const h = await API.health();
-      st.className = h.ready ? "ok" : "busy";
-      $("#status-text").textContent = h.ready ? "ready" : "starting…";
       $("#set-helper").textContent = `Helper ${h.version}, Manim ${h.manim}, Python ${h.python}; ${h.workers.length} workers.`;
       if (!this.catalog) {
         this.catalog = await API.presets();
@@ -85,6 +92,8 @@ const App = {
         const errs = Object.entries(this.catalog.user_errors || {});
         if (errs.length) this.notice(`Some of your presets did not load: ${errs.map(([f, e]) => f + ": " + e).join("; ")}`, "bad");
       }
+      st.className = h.ready ? "ok" : "busy"; // "ready" only once the catalog is in
+      $("#status-text").textContent = h.ready ? "ready" : "starting…";
       if (!h.ready) setTimeout(() => this.connect(), 1500);
       else if ($("#notice").dataset.kind === "offline") this.clearNotice();
     } catch (e) {
@@ -116,6 +125,7 @@ const App = {
     $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === view)));
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
     if (view === "deck") this.refreshDeck();
+    if (view === "slide") { this.sv.selKey = null; this.syncSlide(); }
     if (view === "gallery") setTimeout(() => $("#search").focus(), 0);
   },
 
@@ -156,7 +166,8 @@ const App = {
   },
 
   // ------------------------------------------------------------------ form
-  openPreset(id, values = null, editing = null) {
+  async openPreset(id, values = null, editing = null) {
+    if (!this.catalog) await this.waitCatalog(); // a ribbon click can arrive before the catalog does
     const p = this.byId[id];
     if (!p) { this.notice(`Unknown animation '${id}'. Is it one of your presets that failed to load?`, "bad"); return; }
     this.preset = p;
@@ -357,7 +368,7 @@ const App = {
     if (!this.preset) return;
     if (this.previewCtl) this.previewCtl.abort();
     const ctl = this.previewCtl = new AbortController();
-    const spec = { ...this.spec({ preview: mode, compile: false }), group: "preview" };
+    const spec = { ...this.spec({ preview: mode, compile: false }), group: `${PANEL}:preview` };
     this.busyStage(true, mode === "animation" ? "Rendering the animation…" : "Rendering preview…");
     try {
       const job = await API.run(spec, (j) => { if (mode === "animation") this.busyStage(true, `${STAGES[j.stage] || j.stage}`); }, { signal: ctl.signal });
@@ -461,14 +472,14 @@ const App = {
     const opts = { pacing: "click", ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
     return { kind: "code", source: $("#code-editor").value, scene: $("#code-scene").value.trim() || null,
-             values: {}, theme: this.themeFor(), options: opts, group: "code" };
+             values: {}, theme: this.themeFor(), options: opts };
   },
   async codeJob(mode) {
     const err = $("#code-error");
     err.classList.add("hidden");
     $("#code-busy").classList.remove("hidden");
     try {
-      const job = await API.run(this.codeSpec({ preview: mode, compile: false }));
+      const job = await API.run({ ...this.codeSpec({ preview: mode, compile: false }), group: `${PANEL}:code-preview` });
       $("#code-img").src = mode === "animation" ? job.result.animation : job.result.still;
       $("#code-empty").classList.add("hidden");
     } catch (e) {
@@ -491,6 +502,172 @@ const App = {
       await this.connect();
       this.notice(`Saved ${r.saved}. It is in the Gallery under its category and under Mine.`, "ok");
     } catch (e) { this.notice(esc(e.message), "bad"); }
+  },
+
+  // ------------------------------------------------------------------ slide: the animation in view, as code
+  bindSlide() {
+    const ed = $("#slide-editor");
+    ed.addEventListener("input", () => this.slideDirty());
+    ed.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") { e.preventDefault(); ed.setRangeText("    ", ed.selectionStart, ed.selectionEnd, "end"); this.slideDirty(); }
+    });
+    $$("#slide-empty [data-go]").forEach((b) => { b.onclick = () => this.show(b.dataset.go); });
+    $("#slide-update").onclick = () => this.updateSlide();
+    $("#slide-preview").onclick = () => this.previewSlide();
+    $("#slide-revert").onclick = () => { ed.value = this.sv.original; this.slideDirty(); };
+    $("#slide-follow").onclick = () => { ed.value = this.sv.original; this.slideDirty(); this.sv.selKey = null; this.syncSlide(); };
+    $("#slide-form").onclick = () => this.sv.scene && this.editScene(this.sv.scene);
+  },
+  /** Follow the slide in view: Office's selection event, plus a slow poll while the Slide tab shows. */
+  trackSelection() {
+    let t = null;
+    const later = () => { clearTimeout(t); t = setTimeout(() => this.view === "slide" && this.syncSlide(), 150); };
+    PPT.onSelectionChanged(later);
+    setInterval(() => { if (this.view === "slide" && !document.hidden) this.syncSlide(); }, 2000);
+  },
+  isDirty() { return $("#slide-editor").value !== this.sv.original; },
+  slideDirty() {
+    const dirty = this.isDirty();
+    $("#slide-update").disabled = !dirty || this.busy;
+    $("#slide-revert").disabled = !dirty;
+    $("#tab-slide").textContent = dirty ? "Slide •" : "Slide";
+    if (!dirty) $("#slide-moved").classList.add("hidden");
+  },
+  async syncSlide() {
+    if (!this.inPPT || this.sv.syncing || this.busy) return;
+    this.sv.syncing = true;
+    try {
+      const { ids, scenes } = await PPT.selectedScenes();
+      const key = ids.join(",");
+      if (key === this.sv.selKey) return;
+      this.sv.selKey = key;
+      const current = scenes.find((s) => s.uid === this.sv.uid);
+      if (this.isDirty() && this.sv.uid && !current) { $("#slide-moved").classList.remove("hidden"); return; }
+      $("#slide-moved").classList.add("hidden");
+      if (!scenes.length) return this.showSlideEmpty(ids.length ? "This slide has no Manim animation." : null);
+      const sc = current || scenes[0];
+      this.renderSlidePick(scenes, sc);
+      const pos = sc.slides.findIndex((x) => ids.includes(x.id));
+      this.sv.keep = Math.max(0, pos);
+      if (sc.uid !== this.sv.uid) await this.loadSlideScene(sc);
+      else this.sv.scene = sc;
+      this.setSlideWhere(sc);
+    } catch (e) {
+      this.notice("Could not read the selection: " + esc(e.message), "bad");
+    } finally { this.sv.syncing = false; }
+  },
+  showSlideEmpty(text) {
+    Object.assign(this.sv, { uid: null, scene: null, original: "" });
+    $("#slide-editor").value = "";
+    this.slideDirty();
+    $("#slide-body").classList.add("hidden");
+    $("#slide-empty").classList.remove("hidden");
+    $("#slide-empty-text").textContent = text || "Select a slide made with Manim to see and edit its code here.";
+  },
+  renderSlidePick(scenes, sc) {
+    const pick = $("#slide-pick");
+    pick.innerHTML = "";
+    pick.classList.toggle("hidden", scenes.length < 2);
+    if (scenes.length < 2) return;
+    scenes.forEach((s) => pick.append(el("button", { class: "chip", "aria-pressed": String(s.uid === sc.uid),
+      text: `${s.values.title || s.name} (${s.first === s.last ? s.first : s.first + "–" + s.last})`,
+      onclick: async () => {
+        if (s.uid === this.sv.uid) return;
+        if (this.isDirty() && !confirm("Discard your edits to this animation's code?")) return;
+        this.renderSlidePick(scenes, s);
+        await this.loadSlideScene(s);
+        this.setSlideWhere(s);
+      } })));
+  },
+  setSlideWhere(sc) {
+    const n = sc.slides.length;
+    const from = sc.kind === "preset" ? `from the ${(this.byId[sc.preset] || {}).name || sc.preset} preset` : "from code";
+    $("#slide-where").textContent = `${n === 1 ? "Slide " + sc.first : `Slides ${sc.first}–${sc.last}`} · ${from}` +
+      (n > 1 ? ` · you are on step ${this.sv.keep + 1} of ${n}` : "");
+  },
+  async loadSlideScene(sc) {
+    Object.assign(this.sv, { uid: sc.uid, scene: sc });
+    $("#slide-empty").classList.add("hidden");
+    $("#slide-body").classList.remove("hidden");
+    $("#slide-error").classList.add("hidden");
+    $("#slide-stage").classList.add("hidden");
+    $("#slide-name").textContent = sc.values.title || sc.name;
+    $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
+    const ed = $("#slide-editor");
+    ed.value = "# Loading this animation's code…";
+    ed.disabled = true;
+    try {
+      if (sc.kind === "preset") {
+        await this.waitCatalog();
+        const r = await API.sceneSource(sc.preset, sc.values);
+        this.sv.original = r.source;
+        this.sv.sceneName = r.scene;
+      } else {
+        this.sv.original = await gunzipB64(sc.sourceGz);
+        this.sv.sceneName = sc.scene || null;
+        if (!this.sv.original) throw new Error("This animation has no code stored in it (its metadata was removed).");
+      }
+      ed.value = this.sv.original;
+      ed.disabled = false;
+    } catch (e) {
+      this.sv.original = "";
+      ed.value = "";
+      $("#slide-error").textContent = e.message;
+      $("#slide-error").classList.remove("hidden");
+    }
+    this.slideDirty();
+  },
+  slideSpec(extra) {
+    const sc = this.sv.scene;
+    const source = $("#slide-editor").value;
+    const name = this.sv.sceneName && new RegExp(`^class ${this.sv.sceneName}\\b`, "m").test(source) ? this.sv.sceneName : null;
+    const opts = { pacing: (sc.options || {}).pacing || (sc.kind === "preset" ? "markers" : "click"), ...extra };
+    if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
+    return { kind: "code", source, scene: name, values: {}, theme: this.sceneTheme(sc), options: opts };
+  },
+  async previewSlide() {
+    if (!this.sv.scene) return;
+    const err = $("#slide-error");
+    err.classList.add("hidden");
+    $("#slide-stage").classList.remove("hidden");
+    $("#slide-busy").classList.remove("hidden");
+    try {
+      const job = await API.run({ ...this.slideSpec({ preview: "still", compile: false }), group: `${PANEL}:slide-preview` });
+      $("#slide-img").src = job.result.still;
+    } catch (e) {
+      err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
+      err.classList.remove("hidden");
+      $("#slide-stage").classList.add("hidden");
+    } finally { $("#slide-busy").classList.add("hidden"); }
+  },
+  async updateSlide() {
+    const sc = this.sv.scene;
+    if (!sc || this.busy || !this.isDirty()) return;
+    const err = $("#slide-error"), bar = $("#slide-progress"), fill = bar.firstElementChild, btn = $("#slide-update");
+    err.classList.add("hidden");
+    this.busy = true;
+    btn.disabled = true;
+    bar.classList.remove("hidden");
+    try {
+      const job = await API.run(this.slideSpec({ preview: "none" }),
+        (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = STAGES[j.stage] || "Working…"; });
+      btn.textContent = "Placing slides…";
+      const { pptx_b64, report } = await API.pptx(job.id);
+      await PPT.replace(sc, pptx_b64, this.sv.keep);
+      fill.style.width = "100%";
+      this.sv.original = $("#slide-editor").value;
+      Object.assign(this.sv, { uid: null, selKey: null });
+      this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
+    } catch (e) {
+      err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
+      err.classList.remove("hidden");
+    } finally {
+      this.busy = false;
+      btn.textContent = "Update slides";
+      this.slideDirty();
+      setTimeout(() => { bar.classList.add("hidden"); fill.style.width = "0"; }, 600);
+      if (this.view === "slide") this.syncSlide();
+    }
   },
 
   // ------------------------------------------------------------------ deck
@@ -622,6 +799,7 @@ const App = {
     const assoc = (name, fn) => { try { Office.actions.associate(name, wrap(fn)); } catch (e) { /* duplicate */ } };
     assoc("showGallery", () => { this.cat = "All"; this.renderChips && this.catalog && this.renderChips(); this.show("gallery"); });
     assoc("showCode", () => this.show("code"));
+    assoc("showSlide", () => this.show("slide"));
     assoc("showDeck", () => this.show("deck"));
     assoc("showSettings", () => this.show("settings"));
     assoc("matchTheme", () => { this.show("settings"); return this.matchTheme(); });
