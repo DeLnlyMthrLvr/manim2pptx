@@ -3,7 +3,8 @@
 m2p setup        certificate + trust, add-in registration, start at login (asks before each step)
 m2p serve        run the helper in the foreground (what the login item runs)
 m2p status       is it running, is it trusted, is the add-in registered
-m2p restart      restart the background helper, e.g. after `git pull`
+m2p update       pull the latest code, make sure it is what runs, restart the helper and refresh the ribbon
+m2p restart      restart the background helper
 m2p manifest     write the add-in manifest (for Upload My Add-in, or a shared catalog)
 m2p open         open the studio (the add-in UI in a browser, downloads .pptx files)
 m2p uninstall    undo everything setup did
@@ -344,6 +345,52 @@ def cmd_restart(a):
     )
 
 
+def _commit(h: dict) -> str:
+    c = (h.get("install") or {}).get("commit")
+    return f" (git {c})" if c else ""
+
+
+def cmd_update(a):
+    """Bring the running copy up to date: pull, (re)install editable if needed, refresh the ribbon, restart."""
+    from . import install
+
+    i = install.info()
+    repo = i["source"]
+    if not repo:
+        say("This m2p was not installed from a git clone, so there is nothing to pull. Clone the repository and run")
+        say("`pip install -e .` in it, then `m2p setup`.")
+        return
+    say(f"Updating {repo}")
+    if shutil.which("git"):
+        if run(["git", "-C", repo, "pull", "--ff-only"], check=False).returncode != 0:
+            say(
+                "git pull did not go through (local changes, or another branch checked out?). Fix that, then run again."
+            )
+            return
+    else:
+        say("git is not installed here: pull the latest code yourself, then run `m2p update` again.")
+    if i["frozen"] or not i["editable"]:
+        say("Switching to an editable install, so future pulls take effect on their own:")
+        if run([sys.executable, "-m", "pip", "install", "-e", repo], check=False).returncode != 0:
+            say("pip could not install it (see above).")
+            return
+        for leftover in ("build", "manim2pptx.egg-info"):  # output of the old copy-install, never used again
+            shutil.rmtree(Path(repo) / leftover, ignore_errors=True)
+        # this process still has the old copy loaded: finish (ribbon, restart) in a fresh one, on the new code
+        return sys.exit(
+            subprocess.run([sys.executable, "-m", "m2p_helper", "update", "--port", str(a.port)]).returncode
+        )
+    s = state()
+    port = s.get("port", a.port)
+    manifest = write_manifest(port)  # new presets or ribbon buttons
+    if s.get("registered") and OS in ("windows", "mac"):
+        register_addin(manifest)
+    cmd_restart(a)
+    out = subprocess.run([sys.executable, "-m", "m2p_helper", "--version"], capture_output=True, text=True)
+    say("Now running: " + (out.stdout.strip() or "unknown"))
+    say("Quit PowerPoint completely and reopen it to load the new side panel and ribbon.")
+
+
 def cmd_status(a):
     from . import certs
 
@@ -351,8 +398,17 @@ def cmd_status(a):
     port = s.get("port", a.port)
     h = ping(port)
     left = certs.days_left(CERTS / "localhost.pem")
+    from . import install
+
+    i = install.info()
     rows = [
-        ("helper", f"running {h['version']} (manim {h['manim']}, {len(h['workers'])} workers)" if h else "not running"),
+        ("code", install.describe(i)),
+        (
+            "helper",
+            f"running {h['version']}{_commit(h)} (manim {h['manim']}, {len(h['workers'])} workers)"
+            if h
+            else "not running",
+        ),
         ("url", base_url(port)),
         ("certificate", f"{left} days left" if left is not None else "missing: run 'm2p setup'"),
         ("trusted", {True: "yes", False: "no"}.get(s.get("trusted"), "unknown")),
@@ -367,6 +423,11 @@ def cmd_status(a):
     ]
     for p in check_toolchain():
         rows.append(("warning", p))
+    if i["frozen"]:
+        rows.append(("warning", install.FROZEN_WARNING.format(source=i["source"])))
+    running = (h or {}).get("install", {})
+    if h and (running.get("commit") != i["commit"] or h["version"] != i["version"]):
+        rows.append(("warning", "the running helper is not this code: run `m2p restart` (or `m2p update`)"))
     w = max(len(k) for k, _ in rows)
     for k, v in rows:
         say(f"{k:<{w}}  {v}")
@@ -405,13 +466,16 @@ def cmd_thumbs(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="m2p", description="manim2pptx helper")
-    ap.add_argument("--version", action="version", version=__version__)
+    from . import install
+
+    ap.add_argument("--version", action="version", version=install.describe())
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn, help_ in (
         ("setup", cmd_setup, "install certificate, add-in and login item"),
         ("serve", cmd_serve, "run the helper in the foreground"),
         ("status", cmd_status, "check the installation"),
-        ("restart", cmd_restart, "restart the background helper (after updating)"),
+        ("update", cmd_update, "pull the latest code, make sure it runs, restart the helper"),
+        ("restart", cmd_restart, "restart the background helper"),
         ("manifest", cmd_manifest, "write the add-in manifest"),
         ("open", cmd_open, "open the studio in a browser"),
         ("uninstall", cmd_uninstall, "undo setup"),
@@ -428,6 +492,9 @@ def main(argv=None):
         if name == "manifest":
             p.add_argument("--out")
     a = ap.parse_args(argv)
+    i = install.info()
+    if i["frozen"] and a.cmd != "update":
+        print("! " + install.FROZEN_WARNING.format(source=i["source"]) + "\n", file=sys.stderr)
     a.fn(a)
 
 

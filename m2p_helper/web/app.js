@@ -82,7 +82,14 @@ const App = {
     const st = $("#status");
     try {
       const h = await API.health();
-      $("#set-helper").textContent = `Helper ${h.version}, Manim ${h.manim}, Python ${h.python}; ${h.workers.length} workers.`;
+      const inst = h.install || {};
+      $("#set-helper").textContent = `Helper ${h.version}${inst.commit ? " (git " + inst.commit + ")" : ""}, Manim ${h.manim}, ` +
+        `Python ${h.python}; ${h.workers.length} workers.` + (inst.source ? ` Code: ${inst.source}.` : "");
+      if (inst.frozen && !this.warnedFrozen) {
+        this.warnedFrozen = true;
+        this.notice(`The helper runs a frozen copy of your code, so <code>git pull</code> does not reach it. ` +
+          `In a terminal, run <code>m2p update</code> once.`, "bad");
+      }
       if (!this.catalog) {
         this.catalog = await API.presets();
         this.catalog.presets.forEach((p) => { this.byId[p.id] = p; });

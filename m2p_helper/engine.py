@@ -18,11 +18,13 @@ import time
 import traceback
 from pathlib import Path
 
+from . import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-ENGINE_VERSION = "0.2.0"
+ENGINE_VERSION = __version__
 DEFAULT_SLIDE = (12192000, 6858000)  # 16:9 widescreen, EMU
 
 

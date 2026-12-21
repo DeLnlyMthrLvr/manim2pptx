@@ -1,10 +1,17 @@
 # Changelog
 
 Versions follow semantic versioning: 0.x while the add-in is being tested in real PowerPoint.
-The version lives in `pyproject.toml` and `m2p_helper/__init__.py`; keep them equal.
+The version lives only in `m2p_helper/__init__.py`. Bump it in every pull request that changes what
+users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
+code runs.
 
-## Unreleased
+## 0.3.0 (2026-12-21)
 
+- `m2p update`: pulls the latest code, switches a frozen install to an editable one, refreshes the
+  ribbon and restarts the helper. `m2p` warns on every command, `m2p status` and the side panel warn too,
+  when the running copy is a frozen snapshot of a clone that `git pull` can't reach. `m2p --version` and
+  `m2p status` show the git commit; status also flags a helper still running older code.
+- The version lives only in `m2p_helper/__init__.py`; `pyproject.toml` and the engine read it.
 - Live code tab: follows the slide in view and shows the code behind it, the lines between its click
   points, with the animation's values (`PARAMS`) above. Presets appear as their own code with your values.
   Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping you on the same slide.

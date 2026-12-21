@@ -30,6 +30,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .install import describe as install_describe
+from .install import info as install_info
 from .live import LiveFolder
 from .sources import preset_source, scene_source
 
@@ -77,6 +79,7 @@ class Helper:
         m2p_presets.load_user_presets()
         self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
         self.live = LiveFolder(CONF / "live")
+        self.install = install_info()  # which copy runs, and whether `git pull` reaches it
         self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
             self.config.get("origins", [])
         )
@@ -274,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "version": __version__,
+                    "install": H.install,
                     "manim": _ver("manim"),
                     "python": sys.version.split()[0],
                     "uptime_s": round(time.time() - H.started),
@@ -433,7 +437,7 @@ def serve(
             raise SystemExit(f"no certificate at {cert}: run 'm2p setup' first (or start with --http for testing)")
         httpd.socket = make_ssl_context(cert, key).wrap_socket(httpd.socket, server_side=True)
     print(
-        f"manim2pptx helper {__version__} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
+        f"{install_describe()} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
         flush=True,
     )
     if ready_event:
