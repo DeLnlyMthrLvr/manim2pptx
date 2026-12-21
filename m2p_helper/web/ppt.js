@@ -104,7 +104,7 @@ const PPT = (() => {
       uid: sc.uid, slides: sc.slides, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
       kind: m.M2P_KIND || (m.M2P_PRESET ? "preset" : "code"), preset: m.M2P_PRESET || null,
       name: m.M2P_NAME || m.M2P_SCENE || "Animation", values: parse(m.M2P_VALUES || m.M2P_PARAMS, {}),
-      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}), sourceGz: m.M2P_SOURCE_GZ_B64 || "",
+      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}), sourceGz: m.M2P_SOURCE_GZ_B64 || "", depsGz: m.M2P_DEPS_GZ_B64 || "",
       scene: m.M2P_SCENE || "", engine: m.M2P_ENGINE || m.M2P_VERSION || "",
       complete: sc.slides.length === Number(m.M2P_SLIDE_COUNT || sc.slides.length),
     };

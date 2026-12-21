@@ -216,3 +216,84 @@ def test_one_version_everywhere():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert "version" in project.get("dynamic", []) and "version" not in project  # read from m2p_helper
     assert __version__ == engine.ENGINE_VERSION
+
+
+SCENE_WITH_HELPER = """from manim import *
+from helperx import big_dot
+
+
+class UsesHelper(Scene):
+    def construct(self):
+        self.play(FadeIn(big_dot()))
+"""
+HELPER = "from manim import Dot\n\n\ndef big_dot():\n    return Dot(radius=0.5)\n"
+
+
+def _tag(pptx_b64, name):
+    import base64
+
+    from pptx import Presentation
+
+    prs = Presentation(io.BytesIO(base64.b64decode(pptx_b64)))
+    for r in prs.slides[0].part.rels.values():
+        if r.reltype.endswith("/tags"):
+            m = re.search(rf'name="{name}" val="([^"]*)"'.encode(), r.target_part.blob)
+            if m:
+                return m.group(1).decode()
+    return None
+
+
+def test_local_helper_modules_travel_with_the_slides(tmp_path):
+    import base64
+    import gzip
+    import json
+
+    from manim2pptx.deps import local_dependencies
+
+    (tmp_path / "helperx.py").write_text(HELPER)
+    (tmp_path / "scene.py").write_text(SCENE_WITH_HELPER)
+    assert local_dependencies(SCENE_WITH_HELPER, [tmp_path]) == {"helperx": HELPER}
+    assert local_dependencies("import numpy\nfrom manim import *", [tmp_path]) == {}  # installed: never stored
+
+    # compiled with the helper next to it: the helper is stored in the deck
+    sys.path.insert(0, str(tmp_path))
+    try:
+        out = _run(
+            {"kind": "code", "source": SCENE_WITH_HELPER, "deps": {"helperx": HELPER}, "options": {"preview": "none"}}
+        )
+    finally:
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop("helperx", None)
+    stored = json.loads(gzip.decompress(base64.b64decode(_tag(out["pptx_b64"], "M2P_DEPS_GZ_B64"))))
+    assert stored == {"helperx": HELPER}
+
+    # re-rendered elsewhere from what the slides hold: works without the file on disk
+    again = _run(
+        {"kind": "code", "source": SCENE_WITH_HELPER, "deps": stored, "options": {"preview": "still", "compile": False}}
+    )
+    assert again["still"]
+
+    # without it, the error says what is missing and where to put it
+    with pytest.raises(engine.JobError) as e:
+        _run({"kind": "code", "source": SCENE_WITH_HELPER, "options": {"preview": "still", "compile": False}})
+    assert "imports 'helperx'" in str(e.value) and str(engine.LIB_DIR) in str(e.value)
+
+
+def test_library_folder(tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setattr(engine, "LIB_DIR", lib)
+    spec = {"kind": "code", "source": SCENE_WITH_HELPER, "options": {"preview": "none"}}
+    (lib / "helperx.py").write_text(HELPER)
+    k1 = engine.cache_key(spec)
+    out = _run(spec)
+    assert _tag(out["pptx_b64"], "M2P_DEPS_GZ_B64")  # the library helper is stored with the slides too
+    (lib / "helperx.py").write_text(HELPER.replace("0.5", "0.6"))
+    assert engine.cache_key(spec) != k1  # editing a library helper is a new render, not a cache hit
+
+
+def test_missing_picture_is_named():
+    src = 'from manim import *\n\n\nclass Pic(Scene):\n    def construct(self):\n        self.add(ImageMobject("/no/such/figure.png"))\n'
+    with pytest.raises(engine.JobError) as e:
+        _run({"kind": "code", "source": src, "options": {"preview": "still", "compile": False}})
+    assert "figure.png" in str(e.value)

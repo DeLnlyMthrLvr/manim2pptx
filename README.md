@@ -124,10 +124,18 @@ The editor knows Python: syntax colours, the file's own line numbers, Enter afte
 spaces, Tab and Shift+Tab indent and outdent, brackets close and match, Ctrl/Cmd+Z undoes, Ctrl/Cmd+F
 searches, and names from Manim and the preset helpers complete as you type.
 
+**Helper files.** Code often imports shared code from a file next to it (`from talk import *`). Such files
+are stored with the slides, so the animation re-renders on any computer and from Live code; in VS Code they
+sit next to the animation's file, and saving one updates the slides too. Decks made before 0.3.1 lack them:
+put the files in `~/.manim2pptx/lib`, the library folder, which every code animation can import from.
+Pictures and data files the code reads are not stored: keep them where the code expects them, for
+example in the library folder with paths relative to the helper file.
+
 **VS Code.** The **VS Code** button opens the animation as a file in VS Code, at the lines behind the slide
 in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the
 slides (**Update on save**), and with **Follow slides** on, VS Code jumps to the code of whichever slide you
-select in PowerPoint. The files live in `~/.manim2pptx/live/`, a ready workspace: the helper's Python is
+select in PowerPoint. While linked, the code is edited in VS Code only; it comes back to the panel when you
+press **Stop** or close VS Code (closing it never relaunches it). The files live in `~/.manim2pptx/live/`, a ready workspace: the helper's Python is
 its interpreter, and a `CLAUDE.md` explains to Claude what the files are. VS Code's `code` command is found
 on PATH or in the usual install folders; if it isn't found, the panel shows the file's path to open by hand.
 
@@ -248,6 +256,7 @@ python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitud
    | `M2P_LINE` | The line of code whose `play()` made this slide (for Live code) |
    | `M2P_KIND`, `M2P_PRESET`, `M2P_VALUES` | Preset and the values it was made with |
    | `M2P_SOURCE_GZ_B64`, `M2P_SCENE`, `M2P_PARAMS` | Code scenes: compressed source and parameters |
+   | `M2P_DEPS_GZ_B64` | Helper modules the code imports (`{name: source}`, compressed) |
    | `M2P_THEME`, `M2P_OPTIONS`, `M2P_ENGINE` | Look, compile options, helper version |
 
 The output passes the ECMA-376 schema check (`tools/validate.py`).
@@ -281,7 +290,7 @@ like any script.
 | `GET`, `POST /user-presets` | List or save your presets |
 | `POST /cancel-group` | Cancel superseded previews |
 
-**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`, `live/`,
+**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`, `live/`, `lib/`,
 `setup.json`, `helper.log` (macOS).
 
 ## Development
@@ -324,6 +333,8 @@ request that changes what users see, and list the changes in [CHANGELOG.md](CHAN
 | Certificate warning | Open `https://localhost:8765/studio` in Safari (macOS) or Edge (Windows). A warning there means the certificate isn't trusted; run `m2p setup` again. |
 | "LaTeX could not typeset a label" | Check the LaTeX field; `m2p status` warns if LaTeX or `dvisvgm` is missing. |
 | Certificate expiring | `m2p status` shows the days left; `m2p setup` renews it. |
+| "The code imports 'talk', which is not installed" | Put `talk.py` (your helper file) in `~/.manim2pptx/lib` and Update again. |
+| "The code reads a file that is not on this computer" | A picture or data file the code loads is missing; put it where the message says. |
 | New features don't show up after a `git pull` | `m2p update`, then quit and reopen PowerPoint. `m2p status` says if the running helper isn't the code in your clone. |
 
 ## Limitations

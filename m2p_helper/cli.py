@@ -298,6 +298,7 @@ def cmd_setup(a):
         "\n1. Certificate. Office only loads add-ins over https, so the helper needs a certificate your\n"
         "   computer trusts. This creates a private authority that can only sign for localhost."
     )
+    (CONF / "lib").mkdir(parents=True, exist_ok=True)  # shared helper modules (talk.py & co) for code scenes
     paths = certs.ensure(CERTS)
     say(f"   created {paths['cert']} (valid {certs.days_left(paths['cert'])} days)")
     if ask("   Trust it now?", a.yes):
@@ -420,6 +421,7 @@ def cmd_status(a):
         ),
         ("start at login", "yes" if autostart_paths().exists() else "no"),
         ("manifest", str(MANIFEST) if MANIFEST.exists() else "missing"),
+        ("library", f"{CONF / 'lib'} (helper modules your code imports)"),
     ]
     for p in check_toolchain():
         rows.append(("warning", p))

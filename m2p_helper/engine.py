@@ -9,6 +9,7 @@ import base64
 import contextlib
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -56,11 +57,39 @@ def presets_module():
     return m2p_presets
 
 
-def _load_code(source: str, scene: str | None):
-    """Import user code from a temp file (so inspect can find its source) and pick the scene."""
+LIB_DIR = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx")) / "lib"  # shared helper modules
+_job_paths: list[str] = []  # folders put on sys.path for the job in progress
+
+
+def _code_folders(d: Path | None = None) -> list[Path]:
+    """Where a code scene's helper modules are looked up: its own folder (stored helpers), then the library."""
+    return [x for x in (d, LIB_DIR) if x is not None]
+
+
+def _fresh_imports(folders: list[Path], names) -> None:
+    """Workers live on between jobs: forget helper modules imported before, so edits to them take effect."""
+    roots = [str(f.resolve()) for f in folders if f.exists()]
+    for name, mod in list(sys.modules.items()):
+        file = getattr(mod, "__file__", None) or ""
+        if name in names or any(file.startswith(r) for r in roots):
+            del sys.modules[name]
+
+
+def _load_code(source: str, scene: str | None, deps: dict | None = None):
+    """Import user code from a temp file (so inspect can find its source) and pick the scene.
+
+    `deps`: helper modules stored with the slides ({name: source}); written next to the code so imports work."""
     from manim import Scene
 
     d = Path(tempfile.mkdtemp(prefix="m2p_code_"))
+    for dep, text in (deps or {}).items():
+        if re.fullmatch(r"[A-Za-z_]\w*", dep):
+            (d / f"{dep}.py").write_text(str(text), encoding="utf-8")
+    folders = _code_folders(d)
+    _fresh_imports(folders, set(deps or {}))
+    for f in reversed(folders):
+        sys.path.insert(0, str(f))
+        _job_paths.append(str(f))
     name = "m2p_user_" + hashlib.sha1(source.encode()).hexdigest()[:10]
     f = d / f"{name}.py"
     f.write_text(source, encoding="utf-8")
@@ -69,6 +98,8 @@ def _load_code(source: str, scene: str | None):
     sys.modules[name] = mod
     try:
         spec.loader.exec_module(mod)
+    except ModuleNotFoundError as e:
+        raise JobError(_missing_module(e), detail=traceback.format_exc(limit=4)) from e
     except Exception as e:  # noqa: BLE001
         raise JobError(f"the code does not run: {type(e).__name__}: {e}", detail=traceback.format_exc(limit=4)) from e
     scenes = [v for v in vars(mod).values() if isinstance(v, type) and issubclass(v, Scene) and v.__module__ == name]
@@ -85,7 +116,28 @@ def _load_code(source: str, scene: str | None):
     return scenes[0]
 
 
+def _missing_module(e: ModuleNotFoundError) -> str:
+    name = (e.name or "").split(".")[0] or "a module"
+    return (
+        f"the code imports '{name}', which is not installed and not stored with these slides. If it is a file of "
+        f"yours ({name}.py), put it in {LIB_DIR} and Update again: animations made from now on store such "
+        "files with their slides."
+    )
+
+
 def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
+    """Run one job; whatever it puts on sys.path is taken off again afterwards."""
+    try:
+        return _run(spec, progress)
+    finally:  # leave nothing behind for the next job in this worker: no folders on sys.path, no helper modules
+        _fresh_imports([Path(p) for p in _job_paths], ())
+        while _job_paths:
+            p = _job_paths.pop()
+            if p in sys.path:
+                sys.path.remove(p)
+
+
+def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     """spec:
         kind: "preset" | "code"
         preset: id                 (preset)        source, scene (code)
@@ -135,7 +187,7 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         with contextlib.suppress(KeyError, IndexError, ValueError):
             notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
     else:
-        cls = _load_code(spec.get("source", ""), spec.get("scene") or None)
+        cls = _load_code(spec.get("source", ""), spec.get("scene") or None, spec.get("deps"))
         # values baked into the code (a preset turned into code) count like form values: title, tags
         values = {**dict(getattr(cls, "PARAMS", None) or {}), **values}
         pacing = opts.get("pacing") or "click"
@@ -152,7 +204,8 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
 
     progress("recording", 0.1)
     try:
-        ir = record_scene(cls, fps=fps, params=params)
+        code_dir = Path(inspect.getsourcefile(cls)).parent if spec.get("kind") == "code" else None
+        ir = record_scene(cls, fps=fps, params=params, dep_folders=_code_folders(code_dir) if code_dir else [])
     except JobError:
         raise
     except ValueError as e:
@@ -246,11 +299,12 @@ def cache_key(spec: dict) -> str:
     """Same inputs -> same output: preset/code, values, theme, slide size, options, engine version."""
     import manim2pptx
 
-    blob = json.dumps(
-        {k: spec.get(k) for k in ("kind", "preset", "source", "scene", "values", "theme", "options")},
-        sort_keys=True,
-        default=str,
-    )
+    fields = {k: spec.get(k) for k in ("kind", "preset", "source", "scene", "values", "theme", "options", "deps")}
+    if spec.get("kind") == "code":  # helper files in the library count too: editing one must not hit the cache
+        from manim2pptx.deps import local_dependencies
+
+        fields["lib"] = local_dependencies(spec.get("source", ""), [LIB_DIR])
+    blob = json.dumps(fields, sort_keys=True, default=str)
     return hashlib.sha256(
         (
             blob + ENGINE_VERSION + manim2pptx.__version__
@@ -280,6 +334,14 @@ def _latex_problem(text: str) -> str | None:
 def _recording_error(e: Exception, kind: str) -> JobError:
     """A readable message for a failure inside construct(): LaTeX problem, or the user's line number."""
     tb = traceback.format_exc(limit=8)
+    if isinstance(e, ModuleNotFoundError):
+        return JobError(_missing_module(e), detail=tb)
+    if isinstance(e, OSError) and getattr(e, "filename", None):
+        return JobError(
+            f"the code reads a file that is not on this computer: {e.filename}. Pictures and data files are not "
+            f"stored with the slides: put the file there, or in {LIB_DIR} and point the code at it.",
+            detail=tb,
+        )
     text = str(e).strip()
     msg = text.splitlines()[-1] if text else type(e).__name__
     if "latex" in text.lower() or "latex" in type(e).__name__.lower():

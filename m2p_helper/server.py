@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .install import describe as install_describe
 from .install import info as install_info
-from .live import LiveFolder
+from .live import LiveFolder, vscode_running
 from .sources import preset_source, scene_source
 
 ADDIN_DIR = Path(__file__).resolve().parent / "web"
@@ -307,7 +307,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"words": completion_words()})
         if p == "/api/live/file":
             try:
-                return self._json(200, H.live.state(H.live.resolve(q.get("file", [""])[0])))
+                names = [n for n in q.get("deps", [""])[0].split(",") if n]
+                state = H.live.state(H.live.resolve(q.get("file", [""])[0]), names)
+                return self._json(200, {**state, "vscode": vscode_running()})
             except (ValueError, OSError) as e:
                 return self._err(404, str(e))
         if p == "/api/user-presets":
@@ -332,9 +334,14 @@ class Handler(BaseHTTPRequestHandler):
             # write the animation's code to the live folder; open it in VS Code at the slide's line
             name, uid = str(body.get("name") or "animation"), str(body.get("uid") or "x")
             f = H.live.write(name, uid, str(body.get("source", "")))
+            deps = body.get("deps") or {}
+            dep_report = H.live.write_deps({str(k): str(v) for k, v in deps.items()}) if isinstance(deps, dict) else {}
             line = int(body.get("line") or 1)
-            opened = H.live.open_in_vscode(f, line) if body.get("open", True) else False
-            state = {**H.live.state(f), "opened": opened, "folder": str(H.live.root)}
+            running = vscode_running()
+            want = body.get("open", True)  # "if-running": follow the slides in VS Code, but never relaunch it
+            opened = H.live.open_in_vscode(f, line) if want is True or (want == "if-running" and running) else False
+            state = {**H.live.state(f, list(deps)), "opened": opened, "folder": str(H.live.root), **dep_report}
+            state["vscode"] = True if opened else running
             return self._json(200, {**state, "url": f"vscode://file/{f.as_posix()}:{line}"})
         if p == "/api/scene-source":
             try:
@@ -401,6 +408,10 @@ def _clean_spec(body: dict) -> dict:
         if len(src) > 500_000:
             raise ValueError("code too long")
         spec["source"], spec["scene"] = src, body.get("scene") or None
+        deps = body.get("deps") or {}
+        if not isinstance(deps, dict) or sum(len(str(v)) for v in deps.values()) > 2_000_000:
+            raise ValueError("deps must be a few helper modules: {name: source}")
+        spec["deps"] = {str(k): str(v) for k, v in deps.items()}
     opts = spec["options"]
     allowed = {"pacing", "mode", "slide_w", "slide_h", "fps", "preview", "compile", "preview_width", "anim_width"}
     spec["options"] = {k: v for k, v in opts.items() if k in allowed}
