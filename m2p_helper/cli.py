@@ -337,7 +337,11 @@ def cmd_restart(a):
     else:
         say("No login item to restart. On Windows, sign out and in again, or stop the helper and run 'm2p serve'.")
         return
-    say("Restarted. 'm2p status' shows the version it runs." if r.returncode == 0 else "Could not restart it (see above).")
+    say(
+        "Restarted. 'm2p status' shows the version it runs."
+        if r.returncode == 0
+        else "Could not restart it (see above)."
+    )
 
 
 def cmd_status(a):
