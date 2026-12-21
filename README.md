@@ -87,6 +87,7 @@ m2p setup
 m2p status      # running? certificate days left? trusted? registered?
 m2p open        # studio: the same interface in a browser, downloads .pptx files
 m2p serve       # run the helper in the foreground (what the login item runs)
+m2p restart     # restart the background helper, e.g. after git pull
 m2p manifest    # regenerate the manifest, e.g. after --port 9000 or new presets
 m2p uninstall   # undo everything setup did
 ```
@@ -97,19 +98,22 @@ m2p uninstall   # undo everything setup did
 
 **The ribbon.** The Manim tab has one menu per subject; picking a preset opens its form directly.
 **Gallery** shows every preset with thumbnails and search. **From code** opens the code editor.
-**Slide code** opens the Slide tab.
+**Slide code** opens the Live code tab.
 
-**The Slide tab** follows the slide in view. When that slide belongs to an animation, the tab shows the
-animation's complete Manim code: for a preset, the preset's own code with your values filled in at the
-top as `PARAMS`. Edit anything, values or the animation itself, and press **Update slides** (Ctrl+Enter).
-Only that animation's slides are replaced, and you stay on the same step of it. If you move to another
-slide with unsaved edits, the tab keeps them and says so. When several animations are selected, pick
-one from the chips above the editor. Once updated from code, an animation stays code; **Form** is
-offered for animations that are still presets.
+**Live code** follows the slide in view and shows the code behind it: the lines that run between the
+click before that slide and the click after it. Above them, **Values** holds the animation's settings
+(`PARAMS`). Edit either, then press **Update slides** (Ctrl+Enter): only that animation's slides are
+replaced, and you stay on the same slide. Edits on different slides of one animation are kept together
+until you update; moving to another animation with unsaved edits keeps them and warns you. **All code**
+shows the whole file. A preset becomes code the first time you update it this way; **Form** is offered
+while it is still a preset.
 
-**Forms.** Every field has a sensible default, so Insert works immediately. Maths fields take what
-you would write by hand: `0.3x^2 + 2x`, `sin(2 pi x)`, `e^(-x^2/2)`, `1e-3`. Mistakes appear under the
-field before you insert. The preview updates as you type; **Play preview** shows the animation.
+**VS Code.** The **VS Code** button opens the animation as a file in VS Code, at the lines behind the slide
+in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the
+slides (**Update on save**), and with **Follow slides** on, VS Code jumps to the code of whichever slide you
+select in PowerPoint. The files live in `~/.manim2pptx/live/`, a ready workspace: the helper's Python is
+its interpreter, and a `CLAUDE.md` explains to Claude what the files are. VS Code's `code` command is found
+on PATH or in the usual install folders; if it isn't found, the panel shows the file's path to open by hand.
 
 **Look.** *Match presentation* uses your deck's theme colours, fonts and slide size (read them once
 with **Match deck theme**; 4:3 decks work). *Dark (3Blue1Brown)*, *Light* and *Chalkboard* are fixed looks.
@@ -120,7 +124,7 @@ with **Match deck theme**; 4:3 decks work). *Dark (3Blue1Brown)*, *Light* and *C
 
 | Button | What it does |
 | --- | --- |
-| Slide code | Opens the Slide tab: the code of the animation in view, editable, with Update in place. |
+| Slide code | Opens the Live code tab: the code behind the slide in view, editable, with Update in place. |
 | Edit selected | Select any slide of an animation; its form opens with the saved values. *Update slides* replaces it in place. |
 | Re-render | Rebuilds the selected animation, for example after changing the deck's theme. |
 | Animations in deck | Lists every animation: edit, re-render, select its slides, delete it. Flags ones drawn with an old theme. |
@@ -225,6 +229,7 @@ python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitud
    | Tag | Holds |
    | --- | --- |
    | `M2P_SCENE_UID` | Groups the slides of one animation |
+   | `M2P_LINE` | The line of code whose `play()` made this slide (for Live code) |
    | `M2P_KIND`, `M2P_PRESET`, `M2P_VALUES` | Preset and the values it was made with |
    | `M2P_SOURCE_GZ_B64`, `M2P_SCENE`, `M2P_PARAMS` | Code scenes: compressed source and parameters |
    | `M2P_THEME`, `M2P_OPTIONS`, `M2P_ENGINE` | Look, compile options, helper version |
@@ -256,10 +261,11 @@ like any script.
 | `POST /theme` | Read theme and slide size from a .pptx |
 | `GET /source/{id}` | A preset as an editable template |
 | `POST /scene-source` | One animation as code: a preset with its values baked in |
+| `POST /live/open`, `GET /live/file` | Write an animation to the live folder and open it in VS Code; read it back after a save |
 | `GET`, `POST /user-presets` | List or save your presets |
 | `POST /cancel-group` | Cancel superseded previews |
 
-**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`,
+**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`, `live/`,
 `setup.json`, `helper.log` (macOS).
 
 ## Development

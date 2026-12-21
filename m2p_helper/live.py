@@ -1,0 +1,113 @@
+"""The live folder: animations as .py files that VS Code edits, so saving a file re-renders its slides.
+
+The add-in writes an animation's code here and asks the helper to open it in VS Code at the line of the slide
+in view. It then watches the file: when you save in VS Code, the add-in reads the new code and updates the
+slides. The folder is a ready VS Code workspace: the helper's Python is set as the interpreter (so manim and
+the presets autocomplete), and a CLAUDE.md tells Claude what the files are.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CLAUDE_MD = """# Manim animations from a PowerPoint deck
+
+Each `.py` file here is one animation in a PowerPoint presentation, linked by the manim2pptx add-in.
+Saving a file re-renders that animation's slides in PowerPoint (when "Update on save" is on).
+
+- One Manim `Scene` class per file. Keep the class name and the imports.
+- Classes built from presets subclass `m2p_presets.core.Preset`: `PARAMS` holds the values, `build()` is
+  the animation. Helpers: `self.theme` (colours), `self.c(name)`, `self.rt(seconds)` (speed),
+  `self.content_box()`, `self.axes(...)`, `self.tex(...)`, `self.fn(name)` for maths fields.
+- `self.next_slide()` marks a click: each block between two of them is one step of the slides.
+- Plain Manim works too: any `Scene` with `construct()`.
+- PowerPoint shows vector shapes, so keep animations to what Manim draws; no external files or videos.
+"""
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower()
+    return s[:40] or "animation"
+
+
+class LiveFolder:
+    def __init__(self, root: Path):
+        self.root = root
+
+    def ensure(self):
+        """Create the folder as a VS Code workspace (idempotent; never overwrites your settings)."""
+        vs = self.root / ".vscode"
+        vs.mkdir(parents=True, exist_ok=True)
+        settings = vs / "settings.json"
+        try:
+            data = json.loads(settings.read_text()) if settings.exists() else {}
+        except ValueError:
+            data = None  # a settings file with comments: leave it alone
+        if data is not None and "python.defaultInterpreterPath" not in data:
+            data["python.defaultInterpreterPath"] = sys.executable
+            settings.write_text(json.dumps(data, indent=2) + "\n")
+        md = self.root / "CLAUDE.md"
+        if not md.exists():
+            md.write_text(CLAUDE_MD)
+
+    def file_for(self, name: str, uid: str) -> Path:
+        return self.root / f"{_slug(name)}_{re.sub(r'[^A-Za-z0-9]', '', uid)[:8]}.py"
+
+    def resolve(self, rel: str) -> Path:
+        """A file inside the folder, from its name; anything else is refused."""
+        p = (self.root / rel).resolve()
+        if p.parent != self.root.resolve() or p.suffix != ".py":
+            raise ValueError("not a file of the live folder")
+        return p
+
+    def write(self, name: str, uid: str, source: str) -> Path:
+        self.ensure()
+        p = self.file_for(name, uid)
+        if not p.exists() or p.read_text(encoding="utf-8") != source:
+            p.write_text(source, encoding="utf-8")
+        return p
+
+    @staticmethod
+    def state(p: Path) -> dict:
+        st = p.stat()
+        return {"file": p.name, "path": str(p), "mtime": st.st_mtime_ns, "source": p.read_text(encoding="utf-8")}
+
+    def open_in_vscode(self, p: Path, line: int = 1) -> bool:
+        """Open the folder and the file at `line` in VS Code. False if VS Code can't be found."""
+        code = vscode_cli()
+        if not code:
+            return False
+        try:
+            subprocess.Popen(  # noqa: S603  (fixed program, paths inside the live folder)
+                [code, str(self.root), "--goto", f"{p}:{max(1, int(line))}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except OSError:
+            return False
+
+
+def vscode_cli() -> str | None:
+    """The `code` command, also where installers put it without adding it to PATH."""
+    for name in ("code", "code-insiders", "codium"):
+        found = shutil.which(name)
+        if found:
+            return found
+    candidates = []
+    if platform.system() == "Darwin":
+        candidates.append("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+        candidates.append(str(Path.home() / "Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"))
+    elif platform.system() == "Windows":
+        local = os.environ.get("LOCALAPPDATA", "")
+        candidates.append(str(Path(local) / "Programs/Microsoft VS Code/bin/code.cmd"))
+        candidates.append(r"C:\Program Files\Microsoft VS Code\bin\code.cmd")
+    return next((c for c in candidates if Path(c).exists()), None)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import math
+import sys
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -91,6 +92,7 @@ class Play:
     post: Snapshot  # after finish + clean_up_from_scene
     aliases: dict[str, str] = field(default_factory=dict)  # new_name -> old_name (ReplacementTransform)
     click_before: bool = True  # a click starts this play (Manim Slides next_slide() markers)
+    line: int = 0  # line in the scene's source file that called play()/wait(); 0 if unknown
 
 
 @dataclass
@@ -126,8 +128,28 @@ def _leaf_animations(anim):
     return [anim]
 
 
+def _source_file(cls) -> str | None:
+    try:
+        return inspect.getsourcefile(cls)
+    except (TypeError, OSError):
+        return None
+
+
+def _caller_line(source_file: str | None) -> int:
+    """Line of the innermost frame in the scene's own file (self.play, or self.wait via Manim's play)."""
+    if not source_file:
+        return 0
+    f = sys._getframe(2)
+    while f is not None:
+        if f.f_code.co_filename == source_file:
+            return f.f_lineno
+        f = f.f_back
+    return 0
+
+
 def make_recording_class(scene_cls: type[Scene], fps: float):
     """Return a subclass of ``scene_cls`` whose play() records instead of rendering."""
+    source_file = _source_file(scene_cls)
 
     class Recorder(scene_cls):  # type: ignore[misc, valid-type]
         _m2p_fps = fps
@@ -340,6 +362,7 @@ def make_recording_class(scene_cls: type[Scene], fps: float):
             if self._m2p_initial is None:
                 self._m2p_initial = self._m2p_snapshot(0.0)
             idx = len(self._m2p_plays)
+            line = _caller_line(source_file)
             res = self.compile_animation_data(*args, **kwargs)
             anims = self.animations or []
             leaves = [l for a in anims for l in _leaf_animations(a)]
@@ -349,7 +372,7 @@ def make_recording_class(scene_cls: type[Scene], fps: float):
             if res is None:
                 # static wait: nothing changes, record as a pause point
                 snap = self._m2p_snapshot(0.0)
-                self._m2p_plays.append(Play(idx, "wait", float(self.duration), names, rfs, [snap], snap))
+                self._m2p_plays.append(Play(idx, "wait", float(self.duration), names, rfs, [snap], snap, line=line))
                 return
             self.begin_animations()
             run_time = float(self.duration)
@@ -383,6 +406,7 @@ def make_recording_class(scene_cls: type[Scene], fps: float):
                     post,
                     aliases,
                     click_before=self._m2p_marker,
+                    line=line,
                 )
             )
             self._m2p_marker = False

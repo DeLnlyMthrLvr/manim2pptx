@@ -5,16 +5,23 @@ The version lives in `pyproject.toml` and `m2p_helper/__init__.py`; keep them eq
 
 ## Unreleased
 
-- Slide tab: follows the slide in view and shows its animation as Manim code (presets with their values
-  baked in as `PARAMS`); Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping
-  you on the same step. Unsaved edits survive moving to another slide. Ribbon button: Slide code.
-- Helper: `POST /api/scene-source`; code scenes made from presets keep their values, title and name.
+- Live code tab: follows the slide in view and shows the code behind it, the lines between its click
+  points, with the animation's values (`PARAMS`) above. Presets appear as their own code with your values.
+  Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping you on the same slide.
+  Edits on several slides of one animation are kept together; unsaved edits survive moving away;
+  All code shows the whole file. Ribbon button: Slide code.
+- VS Code link: the animation opens as a file in a ready workspace (`~/.manim2pptx/live`, with the
+  helper's Python and a CLAUDE.md); saving updates the slides, and VS Code follows the slide you select.
+- Compiler: every slide records the line of code that made it (`M2P_LINE`); presets render through their
+  generated code, so those lines match what Live code shows.
+- Helper: `POST /api/scene-source`, `POST /api/live/open`, `GET /api/live/file`; code scenes made from
+  presets keep their values, title and name. `m2p restart` restarts the background helper (macOS, Linux).
 - Fix: previews in one panel could cancel previews in another open panel, and a Preview click could
   cancel a waiting Update or Insert in the Code view.
 - Fix: a preset opened right after the panel loaded (e.g. from the ribbon) could fail with
   "Unknown animation", because "ready" showed before the preset list had arrived.
-- Tests: the Office schemas are now in `tests/schemas/`, so schema checks run from a fresh clone;
-  11 new side-panel checks for the Slide tab (44 in all), and generator tests for all 36 presets.
+- Tests: the Office schemas are in `tests/schemas/`, so schema checks run from a fresh clone. 37 Python
+  tests; 54 side-panel checks, 21 of them for Live code and the VS Code link.
 
 ## 0.2.0 (2026-12-21)
 

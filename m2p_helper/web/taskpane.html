@@ -18,7 +18,7 @@
       <div id="status" role="button" tabindex="0" title="Helper status"><span class="dot"></span><span id="status-text">connecting…</span></div>
     </div>
     <nav id="tabs" role="tablist">
-      <button role="tab" data-view="slide" aria-selected="false" id="tab-slide" class="hidden">Slide</button>
+      <button role="tab" data-view="slide" aria-selected="false" id="tab-slide" class="hidden">Live code</button>
       <button role="tab" data-view="gallery" aria-selected="true">Gallery</button>
       <button role="tab" data-view="form" aria-selected="false" id="tab-form">Animation</button>
       <button role="tab" data-view="code" aria-selected="false">Code</button>
@@ -32,7 +32,7 @@
     <!-- ================= Slide: the animation on the slide in view, as code -->
     <section id="view-slide" class="view" role="tabpanel">
       <div id="slide-empty">
-        <h2>This slide</h2>
+        <h2>Live code</h2>
         <p class="sub" id="slide-empty-text">Select a slide made with Manim to see and edit its code here.</p>
         <div class="row">
           <button class="btn small" data-go="gallery">Add an animation</button>
@@ -47,16 +47,34 @@
           </div>
           <button class="btn small" id="slide-form" title="Edit this animation's values in a form">Form</button>
         </div>
-        <div id="slide-pick" class="chips hidden" role="group" aria-label="Animations in the selection"></div>
-        <div id="slide-moved" class="warn hidden">
-          The selection moved to another slide. Your edits here are not saved yet.
+        <div id="slide-pick" class="hidden" role="group" aria-label="Animations in the selection"></div>
+        <div id="slide-moved" class="hidden">
+          <span>The selection moved to another animation. Your edits here are not saved yet.</span>
           <button class="btn small" id="slide-follow">Discard and follow</button>
         </div>
-        <textarea id="slide-editor" spellcheck="false" aria-label="This animation's code"></textarea>
+        <div id="slide-link" class="hidden">
+          <div><b>Editing in VS Code:</b> <code id="slide-link-file"></code><span id="slide-link-note"></span></div>
+          <div class="row">
+            <label class="hint"><input type="checkbox" id="slide-autoupdate" checked> Update on save</label>
+            <label class="hint"><input type="checkbox" id="slide-followvs" checked> Follow slides</label>
+            <span class="grow"></span>
+            <button class="btn small" id="slide-unlink">Stop</button>
+          </div>
+        </div>
+        <details id="slide-values-box" open>
+          <summary>Values</summary>
+          <textarea id="slide-values" class="code" spellcheck="false" aria-label="This animation's values"></textarea>
+        </details>
+        <div class="row step-bar">
+          <span id="slide-step" class="hint grow"></span>
+          <button class="btn small" id="slide-mode" title="Show the whole animation's code">All code</button>
+        </div>
+        <textarea id="slide-editor" class="code" spellcheck="false" aria-label="This step's code"></textarea>
         <div class="progress hidden" id="slide-progress"><div></div></div>
         <div class="actions">
           <button class="btn primary" id="slide-update" disabled>Update slides</button>
           <button class="btn" id="slide-preview">Preview</button>
+          <button class="btn" id="slide-vscode" title="Edit this animation in VS Code; saving there updates the slides">VS Code</button>
           <button class="btn" id="slide-revert" disabled>Revert</button>
         </div>
         <p class="hint">Ctrl+Enter updates. Only this animation's slides are replaced; you stay on this slide.</p>
