@@ -151,10 +151,23 @@ async function main() {
     await select(rSlides[rSlides.length - 1].id);
     await page.waitForFunction(() => document.querySelector("#slide-editor").value.includes("rects(n)"), { timeout: 30000 });
     ok("moving to a later slide shows that step's code (a loop body)", true);
-    await page.click("#slide-mode");
-    ok("All code shows the whole animation", (await editor()).includes("class RiemannSum("));
-    await page.click("#slide-mode");
-    ok("and back to this slide", !(await editor()).includes("class RiemannSum("));
+    ok("there is no whole-file toggle: the tab only shows this slide's code", !(await page.$("#slide-mode")));
+    // the editor is a Python code editor: highlighting, file line numbers, indentation after a colon
+    const cm = '.m2p-editor[data-for="slide-editor"]';
+    ok("the code editor highlights Python", await page.$$eval(`${cm} .cm-line span`, (x) => x.length > 3));
+    const firstNo = await page.$$eval(`${cm} .cm-lineNumbers .cm-gutterElement`, (x) => x.filter((e) => e.style.visibility !== "hidden").map((e) => e.textContent).filter((t) => /\d/.test(t))[0]);
+    const stepFrom = await page.$eval("#slide-step", (e) => (e.textContent.match(/lines (\d+)/) || [])[1]);
+    ok("line numbers are the file's own", firstNo === stepFrom, `${firstNo} vs ${stepFrom}`);
+    await page.click(`${cm} .cm-content`);
+    await page.keyboard.down("Control"); await page.keyboard.press("End"); await page.keyboard.up("Control");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("for k in range(2):");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("pass");
+    const typed = await editor();
+    ok("pressing Enter after a colon indents by 4 spaces", /for k in range\(2\):\n    pass/.test(typed), JSON.stringify(typed.slice(-40)));
+    ok("typing in the editor counts as an edit", await page.$eval("#tab-slide", (e) => e.textContent === "Live code •"));
+    await page.click("#slide-revert");
     const uSlides = sceneSlides(all, uUid);
     await select(uSlides[1].id);
     await page.waitForFunction(() => document.querySelector("#slide-values").value.includes("'turns'"), { timeout: 30000 });

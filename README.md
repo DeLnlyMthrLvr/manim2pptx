@@ -116,9 +116,13 @@ m2p uninstall   # undo everything setup did
 click before that slide and the click after it. Above them, **Values** holds the animation's settings
 (`PARAMS`). Edit either, then press **Update slides** (Ctrl+Enter): only that animation's slides are
 replaced, and you stay on the same slide. Edits on different slides of one animation are kept together
-until you update; moving to another animation with unsaved edits keeps them and warns you. **All code**
-shows the whole file. A preset becomes code the first time you update it this way; **Form** is offered
-while it is still a preset.
+until you update; moving to another animation with unsaved edits keeps them and warns you. The whole
+file is for VS Code (below). A preset becomes code the first time you update it this way; **Form** is
+offered while it is still a preset.
+
+The editor knows Python: syntax colours, the file's own line numbers, Enter after a `:` indents by four
+spaces, Tab and Shift+Tab indent and outdent, brackets close and match, Ctrl/Cmd+Z undoes, Ctrl/Cmd+F
+searches, and names from Manim and the preset helpers complete as you type.
 
 **VS Code.** The **VS Code** button opens the animation as a file in VS Code, at the lines behind the slide
 in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the

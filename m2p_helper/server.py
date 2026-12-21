@@ -303,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/source/([a-z0-9_]+)", p)
         if m:
             return self._json(200, {"source": preset_source(H.presets, m.group(1))})
+        if p == "/api/completions":
+            return self._json(200, {"words": completion_words()})
         if p == "/api/live/file":
             try:
                 return self._json(200, H.live.state(H.live.resolve(q.get("file", [""])[0])))
@@ -409,6 +411,35 @@ def _clean_spec(body: dict) -> dict:
     if body.get("no_cache"):
         spec["no_cache"] = True
     return spec
+
+
+_WORDS: list | None = None
+
+
+def completion_words() -> list:
+    """Names the code editor completes: Manim's public API and the presets' helpers (computed once)."""
+    global _WORDS
+    if _WORDS is None:
+        import manim
+
+        from m2p_presets.core import Preset
+
+        words = [
+            {
+                "label": n,
+                "type": "class" if isinstance(getattr(manim, n), type) else "constant" if n.isupper() else "function",
+            }
+            for n in dir(manim)
+            if not n.startswith("_")
+        ]
+        mine = [
+            n for n in vars(Preset) if not n.startswith("_") and not n.isupper() and n not in ("construct", "setup")
+        ]
+        words += [
+            {"label": n, "type": "method", "detail": "preset helper"} for n in sorted(set(mine) | {"p", "theme", "fg"})
+        ]
+        _WORDS = words
+    return _WORDS
 
 
 def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:

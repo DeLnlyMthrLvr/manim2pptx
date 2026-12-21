@@ -1,0 +1,17 @@
+{
+  "name": "m2p-codemirror",
+  "private": true,
+  "description": "Builds m2p_helper/web/vendor/codemirror.js, the code editor of the side panel (npm run build).",
+  "scripts": { "build": "esbuild editor.js --bundle --minify --format=iife --global-name=M2PEditor --outfile=../../m2p_helper/web/vendor/codemirror.js --legal-comments=eof --banner:js=\"/* Code editor for the manim2pptx side panel, built from tools/codemirror. Includes CodeMirror 6 and Lezer (c) Marijn Haverbeke and others, MIT licence: https://codemirror.net */\"" },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.18.0",
+    "@codemirror/commands": "^6.7.0",
+    "@codemirror/lang-python": "^6.1.6",
+    "@codemirror/language": "^6.10.0",
+    "@codemirror/search": "^6.5.0",
+    "@codemirror/state": "^6.4.0",
+    "@codemirror/view": "^6.34.0",
+    "@lezer/highlight": "^1.2.0",
+    "esbuild": "^0.24.0"
+  }
+}

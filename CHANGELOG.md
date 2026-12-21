@@ -15,8 +15,12 @@ code runs.
 - Live code tab: follows the slide in view and shows the code behind it, the lines between its click
   points, with the animation's values (`PARAMS`) above. Presets appear as their own code with your values.
   Update slides (Ctrl+Enter) re-renders only that animation, in place, keeping you on the same slide.
-  Edits on several slides of one animation are kept together; unsaved edits survive moving away;
-  All code shows the whole file. Ribbon button: Slide code.
+  Edits on several slides of one animation are kept together; unsaved edits survive moving away.
+  Only the slide's code shows there; the whole file is for VS Code. Ribbon button: Slide code.
+- Python code editor (CodeMirror 6, bundled in `m2p_helper/web/vendor`, built from `tools/codemirror`) in
+  Live code, Values and the Code tab: syntax colours, file line numbers, auto-indent after `:`, Tab and
+  Shift+Tab, bracket matching, undo, search, and completion of Manim names and preset helpers
+  (`GET /api/completions`).
 - VS Code link: the animation opens as a file in a ready workspace (`~/.manim2pptx/live`, with the
   helper's Python and a CLAUDE.md); saving updates the slides, and VS Code follows the slide you select.
 - Compiler: every slide records the line of code that made it (`M2P_LINE`); presets render through their
