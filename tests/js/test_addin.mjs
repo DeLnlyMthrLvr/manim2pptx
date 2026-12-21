@@ -196,6 +196,13 @@ async function main() {
     await page.waitForFunction(() => !/•/.test(document.querySelector("#tab-slide").textContent) &&
       document.querySelector("#slide-values").value.includes("'turns': 0.5") && !document.querySelector("#slide-editor").value.includes("class UnitCircle"), { timeout: 30000 });
     ok("after Update the tab shows the new slides' code, per slide, with nothing unsaved", true);
+    // now one animation is code: following the selection must not read its code, helpers or files again
+    await page.evaluate(() => { window.__ppt.heavyRead = 0; });
+    for (const sl of [rSlides[0], rSlides[2], rSlides[3], rSlides[1]]) { await select(sl.id); await new Promise((r) => setTimeout(r, 400)); }
+    const heavy = await page.evaluate(() => window.__ppt.heavyRead);
+    ok("following the selection does not read the large tags (code, helpers, files)", heavy === 0, `${heavy} bytes`);
+    await select(nuSlides[1].id);
+    await page.waitForFunction(() => document.querySelector("#slide-values").value.includes("'turns'"), { timeout: 30000 });
     await page.$eval("#slide-editor", (e) => { e.value = "undefined_name()\n" + e.value; e.dispatchEvent(new Event("input")); });
     await page.click("#slide-update");
     await page.waitForFunction(() => !document.querySelector("#slide-error").classList.contains("hidden"), { timeout: 60000 });

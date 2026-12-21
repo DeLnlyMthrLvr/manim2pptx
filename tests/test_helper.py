@@ -297,3 +297,92 @@ def test_missing_picture_is_named():
     with pytest.raises(engine.JobError) as e:
         _run({"kind": "code", "source": src, "options": {"preview": "still", "compile": False}})
     assert "figure.png" in str(e.value)
+
+
+PIC_HELPER = """import os
+
+from manim import ImageMobject
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def picture():
+    return ImageMobject(os.path.join(HERE, "figs", "dot.png")).set_height(2)
+"""
+PIC_SCENE = """from manim import *
+from pichelper import picture
+
+
+class ShowsPicture(Scene):
+    def construct(self):
+        self.play(FadeIn(picture()))
+"""
+
+
+def _tags_of(pptx: Path) -> dict:
+    import zipfile
+
+    from lxml import etree
+
+    z = zipfile.ZipFile(pptx)
+    out = {}
+    for n in z.namelist():
+        if re.fullmatch(r"ppt/tags/tag\d+\.xml", n):
+            for t in etree.fromstring(z.read(n)).iter(
+                "{http://schemas.openxmlformats.org/presentationml/2006/main}tag"
+            ):
+                out[t.get("name")] = t.get("val")
+    return out
+
+
+def test_data_files_travel_and_old_decks_repair(tmp_path, monkeypatch):
+    import base64
+    import gzip
+    import json
+    import zipfile
+
+    from PIL import Image
+
+    from m2p_helper.repair import repair
+
+    src = tmp_path / "src"
+    (src / "figs").mkdir(parents=True)
+    Image.new("RGB", (8, 8), (200, 40, 40)).save(src / "figs/dot.png")
+    (src / "pichelper.py").write_text(PIC_HELPER)
+    monkeypatch.setattr(engine, "LIB_DIR", src)  # first render: the helper and its picture come from a folder
+    out = _run({"kind": "code", "source": PIC_SCENE, "options": {"preview": "none"}})
+    deck = tmp_path / "deck.pptx"
+    deck.write_bytes(base64.b64decode(out["pptx_b64"]))
+    tags = _tags_of(deck)
+    files = json.loads(gzip.decompress(base64.b64decode(tags["M2P_FILES_GZ_B64"])))
+    deps = json.loads(gzip.decompress(base64.b64decode(tags["M2P_DEPS_GZ_B64"])))
+    assert list(files) == ["figs/dot.png"] and list(deps) == ["pichelper"]
+
+    # the folder is gone: the deck alone re-renders
+    monkeypatch.setattr(engine, "LIB_DIR", tmp_path / "empty")
+    again = _run(
+        {
+            "kind": "code",
+            "source": PIC_SCENE,
+            "deps": deps,
+            "files": files,
+            "options": {"preview": "still", "compile": False},
+        }
+    )
+    assert again["still"]
+
+    # an old deck lacks both; repair restores them from a folder
+    old = tmp_path / "old.pptx"
+    with zipfile.ZipFile(deck) as zin, zipfile.ZipFile(old, "w") as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if re.fullmatch(r"ppt/tags/tag\d+\.xml", item.filename):
+                data = re.sub(rb'<p:tag name="M2P_(DEPS|FILES)_GZ_B64" val="[^"]*"/>', b"", data)
+            zout.writestr(item, data)
+    assert "M2P_DEPS_GZ_B64" not in _tags_of(old)
+    report = repair(old, [src], tmp_path / "fixed.pptx", say=lambda *a: None)
+    assert report["repaired"] == 1 and report["failed"] == 0
+    fixed = _tags_of(tmp_path / "fixed.pptx")
+    assert fixed["M2P_DEPS_GZ_B64"] == tags["M2P_DEPS_GZ_B64"] and fixed["M2P_FILES_GZ_B64"] == tags["M2P_FILES_GZ_B64"]
+    light = repair(old, [src], tmp_path / "light.pptx", say=lambda *a: None, files=False)
+    assert light["repaired"] == 1 and "M2P_FILES_GZ_B64" not in _tags_of(tmp_path / "light.pptx")

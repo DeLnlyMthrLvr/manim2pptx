@@ -8,6 +8,7 @@ m2p restart      restart the background helper
 m2p manifest     write the add-in manifest (for Upload My Add-in, or a shared catalog)
 m2p open         open the studio (the add-in UI in a browser, downloads .pptx files)
 m2p uninstall    undo everything setup did
+m2p repair       store helper files and data in an older deck (m2p repair deck.pptx --from folder)
 m2p thumbs       rebuild the gallery thumbnails
 """
 
@@ -460,6 +461,25 @@ def cmd_uninstall(a):
     say("Removed. 'pip uninstall manim2pptx' removes the program itself.")
 
 
+def cmd_repair(a):
+    """Store helper modules and data files in an older deck, so its code animations re-render anywhere."""
+    from .repair import repair
+
+    deck = Path(a.deck).expanduser()
+    out = Path(a.out).expanduser() if a.out else deck
+    folders = [Path(f).expanduser() for f in (a.from_ or [])] or [deck.parent]
+    say(f"Repairing {deck.name}: looking for helpers and files in {', '.join(map(str, folders))} and {CONF / 'lib'}")
+    before = deck.stat().st_size
+    r = repair(deck, folders, out, say=say, files=not a.no_files)
+    after = out.stat().st_size
+    say(
+        f"{r['repaired']} animations repaired, {r['unchanged']} already complete, {r['failed']} failed. Saved {out}:"
+        f" {before / 2**20:.1f} MB -> {after / 2**20:.1f} MB."
+    )
+    if r["failed"]:
+        say("For the failed ones, point --from at the folder holding the files they import or read.")
+
+
 def cmd_thumbs(a):
     from .thumbs import build
 
@@ -481,6 +501,7 @@ def main(argv=None):
         ("manifest", cmd_manifest, "write the add-in manifest"),
         ("open", cmd_open, "open the studio in a browser"),
         ("uninstall", cmd_uninstall, "undo setup"),
+        ("repair", cmd_repair, "store helper files in an older deck, so its code re-renders anywhere"),
         ("thumbs", cmd_thumbs, "rebuild gallery thumbnails"),
     ):
         p = sub.add_parser(name, help=help_)
@@ -491,6 +512,17 @@ def main(argv=None):
         if name == "serve":
             p.add_argument("--workers", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)))
             p.add_argument("--http", action="store_true", help="plain http, for testing in a browser only")
+        if name == "repair":
+            p.add_argument("deck", help="the .pptx to repair (close it in PowerPoint first)")
+            p.add_argument(
+                "--from", dest="from_", action="append", help="folder with the helper files (default: the deck's)"
+            )
+            p.add_argument("-o", "--out", help="write here instead of over the deck")
+            p.add_argument(
+                "--no-files",
+                action="store_true",
+                help="store helper modules only, not the pictures and data they read (lighter deck)",
+            )
         if name == "manifest":
             p.add_argument("--out")
     a = ap.parse_args(argv)

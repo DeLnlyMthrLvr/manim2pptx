@@ -21,7 +21,7 @@ from manim import RESAMPLING_ALGORITHMS, MovingCamera, Scene, VMobject, Wait, co
 from manim.animation.transform import ReplacementTransform
 from manim.mobject.types.image_mobject import AbstractImageMobject
 
-from .deps import local_dependencies
+from .deps import MAX_FILE_BYTES, capture_reads, collect_files, local_dependencies
 
 
 # --------------------------------------------------------------------------- IR types
@@ -113,6 +113,7 @@ class SceneIR:
     uses_markers: bool = False
     images: dict = field(default_factory=dict)  # image_key -> PNG bytes
     deps: dict = field(default_factory=dict)  # helper modules the source imports: name -> source
+    files: dict = field(default_factory=dict)  # data files it read from its folders: relative path -> bytes
 
 
 # --------------------------------------------------------------------------- recorder
@@ -458,11 +459,15 @@ def record_scene(
         rec_cls.PARAMS = base
     config.write_to_movie = False
     config.save_last_frame = False
+    if dep_folders is None:
+        f = _source_file(scene_cls)
+        dep_folders = [Path(f).parent] if f else []
     scene = rec_cls(skip_animations=True)
     scene._m2p_init()
-    scene.setup()
-    scene.construct()
-    scene.tear_down()
+    with capture_reads() as reads:  # data files the scene reads from its folders travel with the slides
+        scene.setup()
+        scene.construct()
+        scene.tear_down()
     initial = scene._m2p_initial or scene._m2p_snapshot(0.0)
     if not scene._m2p_plays:
         # scene with only self.add(): one static keyframe
@@ -470,10 +475,12 @@ def record_scene(
         scene._m2p_plays.append(Play(0, "wait", 0.0, [], [], [snap], snap))
         initial = snap
     source = _scene_source(scene_cls)
-    if dep_folders is None:
-        f = _source_file(scene_cls)
-        dep_folders = [Path(f).parent] if f else []
     deps = local_dependencies(source, dep_folders) if source else {}
+    files, left_out = collect_files(reads, dep_folders, exclude=[config.media_dir])
+    if left_out:
+        scene._m2p_warnings.append(
+            f"files too large to store with the slides (over {MAX_FILE_BYTES // 2**20} MB in all): {', '.join(left_out)}"
+        )
     if not source:
         scene._m2p_warnings.append(
             "scene source could not be captured: the slides will not be re-editable "
@@ -499,4 +506,5 @@ def record_scene(
         uses_markers=scene._m2p_uses_markers,
         images=scene._m2p_images,
         deps=deps,
+        files=files,
     )

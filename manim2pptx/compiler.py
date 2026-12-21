@@ -857,6 +857,17 @@ def text_slide_xml(lines: list[tuple[str, int, str]], slide_h: int) -> str:
     )
 
 
+def support_tags(deps: dict, files: dict) -> dict:
+    """Tags carrying what a code scene needs besides its own source: helper modules and data files it read."""
+    tags = {}
+    if deps:
+        tags["M2P_DEPS_GZ_B64"] = base64.b64encode(gzip.compress(json.dumps(deps).encode(), mtime=0)).decode("ascii")
+    if files:
+        enc = {k: base64.b64encode(v).decode("ascii") for k, v in files.items()}
+        tags["M2P_FILES_GZ_B64"] = base64.b64encode(gzip.compress(json.dumps(enc).encode(), mtime=0)).decode("ascii")
+    return tags
+
+
 def compile_scene(
     ir: SceneIR,
     opts: CompileOptions,
@@ -976,11 +987,7 @@ def compile_scene(
     specs[0].tags.update(
         {
             "M2P_SOURCE_GZ_B64": src_blob,
-            **(
-                {"M2P_DEPS_GZ_B64": base64.b64encode(gzip.compress(json.dumps(ir.deps).encode())).decode("ascii")}
-                if embed_source and ir.deps
-                else {}
-            ),
+            **(support_tags(ir.deps, ir.files) if embed_source else {}),
             "M2P_PARAMS": json.dumps(
                 {k: v for k, v in ir.params.items() if not k.startswith("_")}, sort_keys=True, default=str
             ),
