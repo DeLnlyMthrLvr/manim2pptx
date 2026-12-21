@@ -19,7 +19,8 @@ from multiprocessing.connection import wait
 from pathlib import Path
 
 RECYCLE = 25
-JOB_TIMEOUT_S = 600
+STALL_S = 300  # a job with no progress for this long is stuck (an endless loop in the code?)
+MAX_JOB_S = 3600  # and no job runs longer than this, progress or not
 KEEP_JOBS = 200
 CACHE_MB = 400
 
@@ -101,6 +102,7 @@ class Job:
         self.error: dict | None = None
         self.created = time.time()
         self.started = self.finished = None
+        self.heard = 0.0  # when the worker last reported progress
         self.cached = False
         self.group = spec.get("group")  # e.g. "preview:<pane>" -- a newer job supersedes older queued ones
 
@@ -230,6 +232,7 @@ class JobManager:
                 job = self.queue.pop(0)
                 w.job = job.id
                 job.state, job.stage, job.started = "running", "starting", time.time()
+                job.heard = job.started
                 try:
                     w.conn.send((job.id, job.spec))
                 except Exception:  # noqa: BLE001
@@ -241,8 +244,15 @@ class JobManager:
                 self._replace(w, "the worker crashed (out of memory?)")
             elif w.job:
                 job = self.jobs.get(w.job)
-                if job and job.started and time.time() - job.started > JOB_TIMEOUT_S:
-                    self._replace(w, f"the job took longer than {JOB_TIMEOUT_S // 60} minutes and was stopped")
+                now = time.time()
+                if job and job.started and now - job.heard > STALL_S:
+                    self._replace(
+                        w,
+                        f"the animation made no progress for {STALL_S // 60} minutes (at: {job.stage}) and was "
+                        "stopped; check the code for a loop that never ends",
+                    )
+                elif job and job.started and now - job.started > MAX_JOB_S:
+                    self._replace(w, f"the job ran for over {MAX_JOB_S // 60} minutes and was stopped")
 
     def _replace(self, w: _Worker, why: str):
         with self.lock:
@@ -263,21 +273,25 @@ class JobManager:
             job = self.jobs.get(job_id)
             if kind == "progress":
                 if job and job.state == "running":
+                    job.heard = time.time()
                     job.stage = payload.get("stage", job.stage)
                     if payload.get("progress") is not None:
                         job.progress = float(payload["progress"])
                 return
+            store = False
             if job and job.state == "running":
                 job.finished = time.time()
                 if kind == "done":
                     job.state, job.stage, job.progress, job.result = "done", "done", 1.0, payload
-                    self._cache_put(job.key, payload)
+                    store = True
                 else:
                     job.state, job.stage, job.error = "error", "error", payload
             w.job = None
             w.served += 1
             if w.served >= RECYCLE:
                 self._replace(w, "")
+        if store:  # writing to disk can take a moment: not while holding the lock that every poll needs
+            self._cache_put(job.key, payload)
 
     # ------------------------------------------------------------------ cache
     def _cache_get(self, key: str) -> dict | None:
@@ -298,9 +312,10 @@ class JobManager:
         return None
 
     def _cache_put(self, key: str, result: dict):
-        self.mem_cache[key] = result
-        while len(self.mem_cache) > 40:
-            self.mem_cache.popitem(last=False)
+        with self.lock:
+            self.mem_cache[key] = result
+            while len(self.mem_cache) > 40:
+                self.mem_cache.popitem(last=False)
         if "pptx_b64" not in result:  # previews stay in memory only
             return
         try:

@@ -25,6 +25,13 @@ const PANEL = Math.random().toString(36).slice(2, 10);
 const GROUP_ORDER = ["Basic", "Custom", "Style", "Camera", "Timing", "Advanced", "Slide"];
 const STAGES = { queued: "Waiting for a worker…", starting: "Starting…", preparing: "Preparing…", recording: "Recording the animation…",
                  preview: "Drawing the preview…", compiling: "Building slides…", done: "Done" };
+/** What a job is doing, for a button or status line: "recording:5" -> "Recording step 5…". */
+function stageText(stage, other = "Working…") {
+  const [name, at] = String(stage || "").split(":");
+  if (at && name === "recording") return `Recording step ${at}…`;
+  if (at && name === "compiling") return `Building slides, step ${at}…`;
+  return STAGES[name] || other;
+}
 
 const App = {
   catalog: null, byId: {}, preset: null, values: {}, errors: {}, editing: null,
@@ -394,7 +401,7 @@ const App = {
     const spec = { ...this.spec({ preview: mode, compile: false }), group: `${PANEL}:preview` };
     this.busyStage(true, mode === "animation" ? "Rendering the animation…" : "Rendering preview…");
     try {
-      const job = await API.run(spec, (j) => { if (mode === "animation") this.busyStage(true, `${STAGES[j.stage] || j.stage}`); }, { signal: ctl.signal });
+      const job = await API.run(spec, (j) => { if (mode === "animation") this.busyStage(true, stageText(j.stage, j.stage)); }, { signal: ctl.signal });
       if (ctl !== this.previewCtl) return;
       const r = job.result;
       this.showErrors({});
@@ -428,7 +435,7 @@ const App = {
     const fill = bar.firstElementChild;
     this.insertCtl = new AbortController();
     try {
-      const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = STAGES[j.stage] || "Working…"; },
+      const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = stageText(j.stage); },
         { signal: this.insertCtl.signal });
       button.textContent = this.studio ? "Preparing download…" : "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
@@ -677,6 +684,28 @@ const App = {
     }
     this.renderSlideCode();
     this.slideDirty();
+    if (this.sv.original && !sc.slides.some((x) => x.line)) this.findLines(sc);
+  },
+  /** Slides made before per-slide code carry no line numbers: run the code once, quickly, to learn which line
+   *  made each step, and store them on the slides so this happens only once. */
+  async findLines(sc) {
+    $("#slide-step").textContent = "Finding the code behind each slide…";
+    try {
+      const spec = sc.kind === "preset"
+        ? { kind: "preset", preset: sc.preset, values: sc.values, theme: this.sceneTheme(sc), options: {} }
+        : this.slideSpec({});
+      spec.options = { ...spec.options, preview: "none", compile: false, fps: 2 };
+      spec.source = sc.kind === "preset" ? undefined : this.sv.original; // the slides' code, not unsaved edits
+      const job = await API.run(spec);
+      const lines = job.result.lines || [];
+      const entries = sc.slides.filter((x) => x.play >= 0 && lines[x.play]).map((x) => ({ id: x.id, key: "M2P_LINE", value: lines[x.play] }));
+      if (!entries.length || this.sv.uid !== sc.uid) return;
+      entries.forEach((e) => { sc.slides.find((x) => x.id === e.id).line = Number(e.value); });
+      await PPT.setTags(entries).catch(() => {}); // remembered in the deck; next time it's instant
+      if (this.sv.uid === sc.uid && !this.isDirty()) this.renderSlideCode();
+    } catch (e) {
+      $("#slide-step").textContent = "Made before per-slide code, and running it to find each slide's lines failed: " + e.message;
+    }
   },
   /** The line of code behind the slide in view (a slide without one, like the opening state, uses the next). */
   activeLine() {
@@ -770,7 +799,7 @@ const App = {
     bar.classList.remove("hidden");
     try {
       const job = await API.run(this.slideSpec({ preview: "none" }),
-        (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = STAGES[j.stage] || "Working…"; });
+        (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = stageText(j.stage); });
       btn.textContent = "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
       await PPT.replace(sc, pptx_b64, this.sv.keep);

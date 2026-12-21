@@ -158,7 +158,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         values: {...}              parameter values
         theme: {...}               Theme fields (optional)
         options: {pacing, mode, slide_w, slide_h, fps, preview: none|still|animation, compile: bool}
-    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "timings"}"""
+    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "lines", "timings"}"""
     from manim2pptx import CompileOptions, compile_scene, record_scene
     from manim2pptx.drawingml import Frame
     from manim2pptx.overlay import title_overlay
@@ -219,7 +219,14 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     progress("recording", 0.1)
     try:
         folders = getattr(cls, "_m2p_folders", []) if spec.get("kind") == "code" else []
-        ir = record_scene(cls, fps=fps, params=params, dep_folders=folders)
+        # progress keeps moving on long scenes (the job manager stops a job only when it goes quiet)
+        ir = record_scene(
+            cls,
+            fps=fps,
+            params=params,
+            dep_folders=folders,
+            on_play=lambda n: progress(f"recording:{n}", 0.1 + 0.5 * (1 - 0.93**n)),
+        )
     except JobError:
         raise
     except ValueError as e:
@@ -232,6 +239,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         raise _recording_error(e, spec.get("kind", "preset")) from e
     t_rec = time.time()
     out: dict = {"values": {k: v for k, v in values.items() if not k.startswith("_")}, "warnings": list(ir.warnings)}
+    out["lines"] = [p.line for p in ir.plays]  # play index -> line of code that called it (Live code, old slides)
 
     if preview in ("still", "animation"):
         from . import preview as pv
@@ -275,6 +283,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
             auto_start=True,
             extra_tags=extra,
             embed_source=spec.get("kind") == "code",
+            on_play=lambda i, n: progress(f"compiling:{i + 1}/{n}", 0.75 + 0.2 * i / max(1, n)),
         )
         out["pptx_b64"] = base64.b64encode(pptx.read_bytes()).decode("ascii")
         out["report"] = {

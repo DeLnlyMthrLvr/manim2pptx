@@ -378,6 +378,7 @@ def make_recording_class(scene_cls: type[Scene], fps: float):
                 # static wait: nothing changes, record as a pause point
                 snap = self._m2p_snapshot(0.0)
                 self._m2p_plays.append(Play(idx, "wait", float(self.duration), names, rfs, [snap], snap, line=line))
+                self._m2p_played()
                 return
             self.begin_animations()
             run_time = float(self.duration)
@@ -415,6 +416,12 @@ def make_recording_class(scene_cls: type[Scene], fps: float):
                 )
             )
             self._m2p_marker = False
+            self._m2p_played()
+
+        def _m2p_played(self):
+            cb = getattr(self, "_m2p_on_play", None)
+            if cb:
+                cb(len(self._m2p_plays))
 
     Recorder.__name__ = scene_cls.__name__
     Recorder.__qualname__ = scene_cls.__qualname__
@@ -445,12 +452,17 @@ def _scene_source(scene_cls) -> str:
 
 
 def record_scene(
-    scene_cls: type[Scene], fps: float = 30.0, params: dict | None = None, dep_folders: list | None = None
+    scene_cls: type[Scene],
+    fps: float = 30.0,
+    params: dict | None = None,
+    dep_folders: list | None = None,
+    on_play=None,
 ) -> SceneIR:
     """Run ``scene_cls.construct`` in recording mode and return its IR.
 
     ``dep_folders``: where to look for local helper modules the scene imports (default: the scene's own
-    folder); they are stored with the slides so the scene re-renders anywhere."""
+    folder); they are stored with the slides so the scene re-renders anywhere. ``on_play(n)``: called
+    after each recorded play (progress for long scenes)."""
     params = dict(params or {})
     rec_cls = make_recording_class(scene_cls, fps)
     if params:
@@ -464,6 +476,7 @@ def record_scene(
         dep_folders = [Path(f).parent] if f else []
     scene = rec_cls(skip_animations=True)
     scene._m2p_init()
+    scene._m2p_on_play = on_play
     with capture_reads() as reads:  # data files the scene reads from its folders travel with the slides
         scene.setup()
         scene.construct()

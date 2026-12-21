@@ -34,8 +34,11 @@ const API = (() => {
 
   /** Start a job and resolve with its finished state; onProgress(job) is called while it runs. */
   async function run(spec, onProgress, { signal } = {}) {
-    let job = await call("POST", "/api/jobs", spec);
+    // a big animation sends its code, helpers and pictures: allow time for that, not just for the answer
+    const size = (spec.source || "").length + JSON.stringify(spec.files || {}).length + JSON.stringify(spec.deps || {}).length;
+    let job = await call("POST", "/api/jobs", spec, { timeout: 30000 + size / 50 });
     const t0 = Date.now();
+    let misses = 0;
     while (job.state === "queued" || job.state === "running") {
       if (signal && signal.aborted) {
         call("DELETE", `/api/jobs/${job.id}`).catch(() => {});
@@ -43,7 +46,14 @@ const API = (() => {
       }
       if (onProgress) onProgress(job);
       await new Promise((r) => setTimeout(r, Date.now() - t0 < 3000 ? 200 : 450));
-      job = await call("GET", `/api/jobs/${job.id}`);
+      try {
+        job = await call("GET", `/api/jobs/${job.id}`, undefined, { timeout: 15000 });
+        misses = 0;
+      } catch (e) {
+        // one slow or dropped answer (a busy machine, a closed connection) is not a failed job: ask again
+        if (e.status === 404 || ++misses > 8) throw e;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
     }
     if (onProgress) onProgress(job);
     if (job.state === "error") throw new HelperError(job.error.message, { field: job.error.field, errors: job.error.errors, detail: job.error.detail });
@@ -51,7 +61,9 @@ const API = (() => {
     return job;
   }
 
-  const pptx = (jobId) => call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 120000 });
+  /** The finished slides; retried once, since this is the one large download. */
+  const pptx = (jobId) => call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 180000 })
+    .catch((e) => (e.status ? Promise.reject(e) : call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 180000 })));
 
   return {
     HelperError, call, run, pptx,

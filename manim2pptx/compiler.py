@@ -878,11 +878,12 @@ def compile_scene(
     auto_start: bool = False,
     extra_tags: dict | None = None,
     embed_source: bool = True,
+    on_play=None,
 ) -> Report:
     """overlay_xml: native shapes (titles etc.) drawn on top of every slide of the scene;
     give them ids >= 2_000_000 and !!-names so Morph keeps them still.
     notes: speaker notes on every slide of the scene. auto_start: the first animation starts
-    as soon as the scene's first slide appears (no extra click)."""
+    as soon as the scene's first slide appears (no extra click). on_play(i, n): called before each play."""
     frame = Frame(ir.frame_width, ir.frame_height, opts.slide_width_emu)
     uid = uuid.uuid4().hex[:12]
     specs: list[SlideSpec] = []
@@ -894,6 +895,8 @@ def compile_scene(
     current = ir.initial
 
     for play in ir.plays:
+        if on_play:
+            on_play(play.index, len(ir.plays))
         if play.kind == "wait" and len(play.frames) <= 1:
             if opts.pacing == "auto":
                 specs[-1].leave, specs[-1].leave_ms = "auto", specs[-1].leave_ms + int(play.run_time * 1000)

@@ -101,6 +101,7 @@ class Helper:
 class Handler(BaseHTTPRequestHandler):
     server_version = f"m2p-helper/{__version__}"
     protocol_version = "HTTP/1.1"
+    timeout = 60  # an idle kept-alive connection gives its thread back after a minute
     H: Helper = None  # set by serve()
 
     def log_message(self, fmt, *args):  # quieter log: method, path, status
@@ -464,6 +465,32 @@ def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
     return ctx
 
 
+class _Server(ThreadingHTTPServer):
+    """Each connection's TLS handshake happens in that connection's own thread, with a time limit.
+
+    Wrapping the listening socket instead does the handshake inside accept(), on the one thread that
+    serves everyone: a single connection that opens but never speaks (browsers open spare ones) then
+    freezes the whole helper, and every other request times out."""
+
+    daemon_threads = True
+    tls: ssl.SSLContext | None = None
+
+    def finish_request(self, request, client_address):
+        if self.tls is not None:
+            request.settimeout(10)
+            try:
+                request = self.tls.wrap_socket(request, server_side=True)
+            except (OSError, ssl.SSLError):
+                with contextlib.suppress(OSError):
+                    request.close()
+                return
+        super().finish_request(request, client_address)
+
+    def handle_error(self, request, client_address):  # a client that went away is not news
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, ssl.SSLError)):
+            super().handle_error(request, client_address)
+
+
 def serve(
     port: int = 8765,
     workers: int = 2,
@@ -474,14 +501,13 @@ def serve(
 ):
     scheme = "http" if http else "https"
     Handler.H = Helper(port, workers, scheme)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    httpd.daemon_threads = True
+    httpd = _Server(("127.0.0.1", port), Handler)
     if not http:
         cert = cert or CONF / "certs" / "localhost.pem"
         key = key or CONF / "certs" / "localhost-key.pem"
         if not cert.exists():
             raise SystemExit(f"no certificate at {cert}: run 'm2p setup' first (or start with --http for testing)")
-        httpd.socket = make_ssl_context(cert, key).wrap_socket(httpd.socket, server_side=True)
+        httpd.tls = make_ssl_context(cert, key)
     print(
         f"{install_describe()} on {scheme}://localhost:{port}  (studio: {scheme}://localhost:{port}/studio)",
         flush=True,
