@@ -23,6 +23,19 @@ STALL_S = 300  # a job with no progress for this long is stuck (an endless loop 
 MAX_JOB_S = 3600  # and no job runs longer than this, progress or not
 KEEP_JOBS = 200
 CACHE_MB = 400
+TEX_CACHE_MB = 200
+
+
+def _trim(folder: Path, pattern: str, limit_mb: int) -> None:
+    """Delete the least recently used files until the folder is under the limit."""
+    try:
+        files = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        while files and total > limit_mb * 1024 * 1024:
+            total -= files[0].stat().st_size
+            files.pop(0).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _worker_main(conn, user_dir: str):
@@ -129,6 +142,7 @@ class JobManager:
         self.user_dir = user_dir or (Path.home() / ".manim2pptx" / "presets")
         self.cache_dir = cache_dir or (Path.home() / ".manim2pptx" / "cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        _trim(self.cache_dir / "tex", "*.svg", TEX_CACHE_MB)  # compiled LaTeX kept between jobs (engine.py)
         self.n = max(1, workers)
         self.lock = threading.RLock()
         self.workers: list[_Worker] = []
@@ -320,10 +334,6 @@ class JobManager:
             return
         try:
             (self.cache_dir / f"{key}.json").write_text(json.dumps(result))
-            files = sorted(self.cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
-            total = sum(p.stat().st_size for p in files)
-            while files and total > CACHE_MB * 1024 * 1024:
-                total -= files[0].stat().st_size
-                files.pop(0).unlink(missing_ok=True)
         except OSError:
-            pass
+            return
+        _trim(self.cache_dir, "*.json", CACHE_MB)

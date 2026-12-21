@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 CLAUDE_MD = """# Manim animations from a PowerPoint deck
@@ -30,6 +31,10 @@ Saving a file re-renders that animation's slides in PowerPoint (when "Update on 
 - Plain Manim works too: any `Scene` with `construct()`.
 - PowerPoint shows vector shapes, so keep animations to what Manim draws; no external files or videos.
 """
+
+
+OPEN_DIR = ".open"  # where the VS Code extension says which live files are open (see m2p_helper/vscode)
+BEAT_STALE_S = 7  # heartbeats come every 2 s
 
 
 def _slug(text: str) -> str:
@@ -50,9 +55,12 @@ class LiveFolder:
             data = json.loads(settings.read_text()) if settings.exists() else {}
         except ValueError:
             data = None  # a settings file with comments: leave it alone
-        if data is not None and "python.defaultInterpreterPath" not in data:
-            data["python.defaultInterpreterPath"] = sys.executable
-            settings.write_text(json.dumps(data, indent=2) + "\n")
+        if data is not None:
+            before = dict(data)
+            data.setdefault("python.defaultInterpreterPath", sys.executable)
+            data.setdefault("files.exclude", {}).setdefault(OPEN_DIR, True)  # the extension's bookkeeping
+            if data != before:
+                settings.write_text(json.dumps(data, indent=2) + "\n")
         md = self.root / "CLAUDE.md"
         if not md.exists():
             md.write_text(CLAUDE_MD)
@@ -99,6 +107,25 @@ class LiveFolder:
                 st["deps"][name] = f.read_text(encoding="utf-8")
                 st["mtime"] = max(st["mtime"], f.stat().st_mtime_ns)
         return st
+
+    def editor_open(self, name: str) -> bool | None:
+        """Is this live file open in a VS Code tab? From the companion extension's heartbeats (one file per
+        window, rewritten every 2 s). None when the extension has never run, so the add-in can't know."""
+        d = self.root / OPEN_DIR
+        if not d.is_dir():
+            return None
+        now, found = time.time(), False
+        for f in d.glob("*.json"):
+            try:
+                age = now - f.stat().st_mtime
+                if age > BEAT_STALE_S:  # that window closed or VS Code quit (or crashed)
+                    if age > 3600:
+                        f.unlink(missing_ok=True)
+                    continue
+                found = found or name in json.loads(f.read_text(encoding="utf-8")).get("open", [])
+            except (OSError, ValueError):
+                continue
+        return found
 
     def open_in_vscode(self, p: Path, line: int = 1) -> bool:
         """Open the folder and the file at `line` in VS Code. False if VS Code can't be found."""

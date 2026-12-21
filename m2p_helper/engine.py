@@ -48,6 +48,47 @@ def _configure(aspect: float, work: Path):
     config.verbosity = "ERROR"
     config.progress_bar = "none"
     config.write_to_movie = False
+    _share_tex_cache()
+
+
+TEX_CACHE = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx")) / "cache" / "tex"
+_tex_cache_on = False
+
+
+def _share_tex_cache():
+    """Keep compiled LaTeX between jobs. Each job has its own media folder (Manim deletes its LaTeX
+    intermediates there as it goes, so workers can't share one), which used to mean compiling every formula
+    again on every Update: a scene that redraws a formula each frame spent most of a minute in LaTeX. Finished
+    SVGs now go to a shared cache, keyed by Manim's own hash of the full LaTeX source, written atomically."""
+    global _tex_cache_on
+    if _tex_cache_on:
+        return
+    import shutil
+
+    import manim.mobject.text.tex_mobject as tex_mobject
+    import manim.utils.tex_file_writing as tfw
+
+    original = tfw.tex_to_svg_file
+
+    def tex_to_svg_file(expression, environment=None, tex_template=None):
+        tex_file = tfw.generate_tex_file(expression, environment, tex_template)
+        shared = TEX_CACHE / (tex_file.stem + ".svg")
+        local = tex_file.with_suffix(".svg")
+        if not local.exists() and shared.exists():
+            with contextlib.suppress(OSError):
+                shutil.copyfile(shared, local)
+                os.utime(shared)  # recently used: kept when the cache is trimmed
+        svg = original(expression, environment, tex_template)
+        if not shared.exists():
+            with contextlib.suppress(OSError):
+                TEX_CACHE.mkdir(parents=True, exist_ok=True)
+                tmp = shared.with_name(f"{shared.stem}.{os.getpid()}.tmp")
+                shutil.copyfile(svg, tmp)
+                os.replace(tmp, shared)
+        return svg
+
+    tfw.tex_to_svg_file = tex_mobject.tex_to_svg_file = tex_to_svg_file
+    _tex_cache_on = True
 
 
 def presets_module():

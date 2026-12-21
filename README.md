@@ -87,8 +87,10 @@ m2p setup
 m2p update      # pulls the latest code, makes sure it is what runs, refreshes the ribbon, restarts the helper
 ```
 
-Then quit PowerPoint completely (Cmd+Q on a Mac) and reopen it. `m2p --version` shows the version and the git
-commit that runs. Install with `pip install -e .` as above: a plain `pip install .` copies the code into the
+Then quit PowerPoint completely (Cmd+Q on a Mac) and reopen it. PowerPoint keeps its own copy of the ribbon,
+so when the Manim tab changed, `m2p update` clears PowerPoint's add-in cache (as Microsoft documents it) to show
+the new buttons; if PowerPoint is open it asks you to quit it and run `m2p ribbon`. `m2p --version` shows the
+version and the git commit that runs. Install with `pip install -e .` as above: a plain `pip install .` copies the code into the
 environment, so later pulls never reach it. `m2p` notices such a copy, warns on every command and in the side
 panel, and `m2p update` switches it to an editable install.
 
@@ -100,7 +102,8 @@ m2p open        # studio: the same interface in a browser, downloads .pptx files
 m2p serve       # run the helper in the foreground (what the login item runs)
 m2p update      # pull, reinstall if needed, refresh the ribbon, restart the helper
 m2p restart     # restart the background helper
-m2p repair d.pptx --from folder   # store helper files in a deck made before 0.3.1
+m2p ribbon      # make PowerPoint show the current Manim tab (quit PowerPoint first)
+m2p repair d.pptx --from folder   # bring an older deck up to date (helper files, per-slide code lines)
 m2p manifest    # regenerate the manifest, e.g. after --port 9000 or new presets
 m2p uninstall   # undo everything setup did
 ```
@@ -111,14 +114,17 @@ m2p uninstall   # undo everything setup did
 
 **The ribbon.** The Manim tab has one menu per subject; picking a preset opens its form directly.
 **Gallery** shows every preset with thumbnails and search. **From code** opens the code editor.
-**Slide code** opens the Live code tab.
+**Live code**, the first button, opens the Live code tab.
 
 **Live code** follows the slide in view and shows the code behind it: the lines that run between the
 click before that slide and the click after it. Above them, **Values** holds the animation's settings
 (`PARAMS`). Edit either, then press **Update slides** (Ctrl+Enter): only that animation's slides are
 replaced, and you stay on the same slide. Edits on different slides of one animation are kept together
-until you update; moving to another animation with unsaved edits keeps them and warns you. The whole
-file is for VS Code (below). A preset becomes code the first time you update it this way; **Form** is
+until you update; moving to another animation with unsaved edits keeps them and warns you. When the file
+changes as a whole (saved in VS Code, or edits reaching into another slide's lines), each slide still shows
+its own lines, followed to where they moved. The whole file is for VS Code (below). Slides made before 0.3.0
+don't record their line: the first time you open one, the panel runs its code once to find each slide's
+line and stores it in the deck (`m2p repair` does it for a whole deck). A preset becomes code the first time you update it this way; **Form** is
 offered while it is still a preset.
 
 The editor knows Python: syntax colours, the file's own line numbers, Enter after a `:` indents by four
@@ -132,7 +138,8 @@ in VS Code the helpers sit next to the animation's file, and saving one updates 
 stored up to 12 MB per animation (pictures add their size to the deck). Paths should be relative to the
 code's own file (`os.path.dirname(__file__)`), not absolute.
 
-Decks made before 0.3.1 lack these files. Close the deck in PowerPoint and run once:
+Decks made before 0.3.1 lack these files (and before 0.3.0, each slide's line). Close the deck in PowerPoint
+and run once:
 
 ```bash
 m2p repair deck.pptx --from folder/with/the/helpers     # --no-files: helpers only, pictures stay outside
@@ -145,7 +152,11 @@ across decks.
 in view, with autocomplete for Manim and the presets, and Claude if you use it there. Each save updates the
 slides (**Update on save**), and with **Follow slides** on, VS Code jumps to the code of whichever slide you
 select in PowerPoint. While linked, the code is edited in VS Code only; it comes back to the panel when you
-press **Stop** or close VS Code (closing it never relaunches it). The files live in `~/.manim2pptx/live/`, a ready workspace: the helper's Python is
+close the file's tab or window in VS Code, quit VS Code, or press **Stop** (VS Code is never relaunched).
+A small VS Code extension, *manim2pptx Live code*, tells the helper which of these files are open in a tab;
+setup and update install it, and so does the first **VS Code** click. It writes a list of open file names to
+`~/.manim2pptx/live/.open/` every two seconds and does nothing else. Without it (no `code` command, or
+VSCodium), the panel only notices when VS Code quits. The files live in `~/.manim2pptx/live/`, a ready workspace: the helper's Python is
 its interpreter, and a `CLAUDE.md` explains to Claude what the files are. VS Code's `code` command is found
 on PATH or in the usual install folders; if it isn't found, the panel shows the file's path to open by hand.
 
@@ -158,7 +169,7 @@ with **Match deck theme**; 4:3 decks work). *Dark (3Blue1Brown)*, *Light* and *C
 
 | Button | What it does |
 | --- | --- |
-| Slide code | Opens the Live code tab: the code behind the slide in view, editable, with Update in place. |
+| Live code | Opens the Live code tab: the code behind the slide in view, editable, with Update in place. |
 | Edit selected | Select any slide of an animation; its form opens with the saved values. *Update slides* replaces it in place. |
 | Re-render | Rebuilds the selected animation, for example after changing the deck's theme. |
 | Animations in deck | Lists every animation: edit, re-render, select its slides, delete it. Flags ones drawn with an old theme. |
@@ -311,6 +322,8 @@ pip install -e ".[dev]"
 ruff check . && ruff format --check .              # lint and formatting
 python -m pytest                                     # compiler, presets, helper (needs LaTeX)
 cd tests/js && npm install && node test_addin.mjs    # side panel against a mocked PowerPoint (needs Chrome)
+node tests/js/test_vscode_ext.cjs                    # the VS Code extension, against a stand-in VS Code API
+node tests/js/deck_check.mjs deck.pptx Scene1 Scene2 # a real deck: per-slide code, timed updates, a walk
 ```
 
 `tests/js/test_addin.mjs` runs the real helper and the real side panel in headless Chrome, with
@@ -347,6 +360,9 @@ request that changes what users see, and list the changes in [CHANGELOG.md](CHAN
 | "The code imports 'talk', which is not installed" | A deck made before 0.3.1: `m2p repair deck.pptx --from <folder with talk.py>` (or put `talk.py` in `~/.manim2pptx/lib`). |
 | "The code reads a file that is not on this computer" | A picture or data file the code loads is missing; put it where the message says. |
 | New features don't show up after a `git pull` | `m2p update`, then quit and reopen PowerPoint. `m2p status` says if the running helper isn't the code in your clone. |
+| New ribbon buttons don't show up | Quit PowerPoint, run `m2p ribbon`, reopen; on a Mac, then **Home > Add-ins > Manim** once if the tab is missing. |
+| Live code shows the whole animation for an older deck | Wait a few seconds on that slide: the panel finds each slide's line and stores it. Or `m2p repair deck.pptx`. |
+| An update takes long | The button says which step it is recording or building. Scenes that redraw a formula every frame are slow the first time; compiled LaTeX is kept, so later updates are faster. A job stops only after 5 minutes without progress. |
 
 ## Limitations
 

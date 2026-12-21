@@ -313,12 +313,19 @@ def cmd_setup(a):
     if OS in ("windows", "mac") and ask("   Register the Manim tab in PowerPoint for this user?", a.yes):
         say("   " + (register_addin(manifest) or ""))
         save_state(registered=True)
+        from . import ribbon
+
+        ribbon.refresh(manifest, CONF, say=lambda m: say("   " + m))  # a tab from an older install would linger
     say("   PowerPoint on the web: Home > Add-ins > More Settings > Upload My Add-in, then pick the manifest above.")
     say("\n3. Start at login, so the Manim tab works whenever PowerPoint is open.")
     if ask("   Start the helper automatically at login (and now)?", a.yes):
         ok = install_autostart()
         save_state(autostart=True)
         say("   done" if ok else "   could not register it; you can run 'm2p serve' by hand")
+    say("\n4. VS Code (optional). A small extension tells the Live code tab when you stop editing a slide there.")
+    from . import vscode_ext
+
+    vscode_ext.install(CONF, say=lambda m: say("   " + m))
     say(
         "\nAll set. Open PowerPoint and look for the Manim tab. 'm2p status' checks everything; "
         "'m2p uninstall' undoes it."
@@ -385,12 +392,43 @@ def cmd_update(a):
     s = state()
     port = s.get("port", a.port)
     manifest = write_manifest(port)  # new presets or ribbon buttons
+    ribbon_ok = True
     if s.get("registered") and OS in ("windows", "mac"):
+        from . import ribbon
+
         register_addin(manifest)
+        ribbon_ok = ribbon.refresh(manifest, CONF, say=say)  # PowerPoint caches the old tab
+    from . import vscode_ext
+
+    vscode_ext.install(CONF, say=say)  # the VS Code extension shares the helper's version
     cmd_restart(a)
     out = subprocess.run([sys.executable, "-m", "m2p_helper", "--version"], capture_output=True, text=True)
     say("Now running: " + (out.stdout.strip() or "unknown"))
-    say("Quit PowerPoint completely and reopen it to load the new side panel and ribbon.")
+    if ribbon_ok:
+        say("Quit PowerPoint completely and reopen it to load the new side panel and ribbon.")
+
+
+def _vscode_ext_row() -> str:
+    from . import vscode_ext
+
+    v = vscode_ext.installed_version(CONF)
+    if v is None:
+        return "not installed ('m2p setup' installs it; so does the first Edit in VS Code)"
+    return f"{v}" + ("" if v == __version__.split("+")[0] else " (old: 'm2p update' refreshes it)")
+
+
+def cmd_ribbon(a):
+    """Make PowerPoint show the current Manim tab (new buttons after an update)."""
+    from . import ribbon
+
+    if OS not in ("windows", "mac"):
+        say("On Linux, PowerPoint runs on the web: remove the add-in and upload the manifest again.")
+        return
+    port = state().get("port", a.port)
+    manifest = write_manifest(port)
+    register_addin(manifest)
+    save_state(registered=True)
+    ribbon.refresh(manifest, CONF, say=say, force=True)
 
 
 def cmd_status(a):
@@ -423,6 +461,7 @@ def cmd_status(a):
         ("start at login", "yes" if autostart_paths().exists() else "no"),
         ("manifest", str(MANIFEST) if MANIFEST.exists() else "missing"),
         ("library", f"{CONF / 'lib'} (helper modules your code imports)"),
+        ("vscode extension", _vscode_ext_row()),
     ]
     for p in check_toolchain():
         rows.append(("warning", p))
@@ -498,6 +537,7 @@ def main(argv=None):
         ("status", cmd_status, "check the installation"),
         ("update", cmd_update, "pull the latest code, make sure it runs, restart the helper"),
         ("restart", cmd_restart, "restart the background helper"),
+        ("ribbon", cmd_ribbon, "make PowerPoint show the current Manim tab (clears its add-in cache)"),
         ("manifest", cmd_manifest, "write the add-in manifest"),
         ("open", cmd_open, "open the studio in a browser"),
         ("uninstall", cmd_uninstall, "undo setup"),

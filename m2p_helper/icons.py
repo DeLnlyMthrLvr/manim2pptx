@@ -174,6 +174,25 @@ def code(c):
     _stroke(c, 2, ACCENT)
 
 
+def live(c):
+    """A slide with code on it, and a dot: this slide's code, live."""
+    c.rectangle(3.5, 6.5, 25, 18)
+    _stroke(c, 1.6)
+    c.move_to(12, 11)
+    c.line_to(8.5, 15.5)
+    c.line_to(12, 20)
+    c.move_to(20, 11)
+    c.line_to(23.5, 15.5)
+    c.line_to(20, 20)
+    _stroke(c, 1.9, ACCENT)
+    c.move_to(11, 28)
+    c.line_to(21, 28)
+    _stroke(c, 1.6)
+    c.arc(26, 7, 3.6, 0, 2 * math.pi)
+    c.set_source_rgb(0.85, 0.25, 0.25)
+    c.fill()
+
+
 def edit(c):
     c.move_to(7, 25)
     c.line_to(9, 19)
@@ -272,6 +291,7 @@ ICONS = {
         ml,
         equations,
         code,
+        live,
         edit,
         rerender,
         rerender_all,

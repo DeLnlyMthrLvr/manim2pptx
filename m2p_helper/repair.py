@@ -50,7 +50,7 @@ def _record(engine, meta: dict, folders: list[Path]):
 
     val = lambda k: meta[k].get("val") if k in meta else None  # noqa: E731
     source = val("M2P_SOURCE_GZ_B64")
-    if source:
+    if not _is_preset(meta):
         code = gzip.decompress(base64.b64decode(source)).decode("utf-8")
         cls = engine._load_code(
             code, val("M2P_SCENE"), _unpack(val("M2P_DEPS_GZ_B64"), {}), _unpack(val("M2P_FILES_GZ_B64"), {}), folders
@@ -59,6 +59,11 @@ def _record(engine, meta: dict, folders: list[Path]):
     gen = scene_source(m2p_presets, val("M2P_PRESET"), json.loads(val("M2P_VALUES") or "{}"))
     cls = engine._load_code(gen["source"], gen["scene"])
     return record_scene(cls, fps=2, params={"_theme": json.loads(val("M2P_THEME") or "{}")}, dep_folders=[])
+
+
+def _is_preset(tags: dict) -> bool:
+    kind = tags["M2P_KIND"].get("val") if "M2P_KIND" in tags else None
+    return "M2P_PRESET" in tags and kind != "code"
 
 
 def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = True) -> dict:
@@ -82,9 +87,9 @@ def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = 
     report = {"repaired": 0, "unchanged": 0, "failed": 0, "skipped": 0}
     engine._configure(16 / 9, Path(tempfile.mkdtemp(prefix="m2p_repair_")))
 
-    def is_meta(n):
+    def is_meta(n):  # the slide holding the animation's code (a code animation) or its values (a preset)
         t = parts[n][1]
-        return bool(t["M2P_SOURCE_GZ_B64"].get("val")) if "M2P_SOURCE_GZ_B64" in t else "M2P_PRESET" in t
+        return _is_preset(t) or bool(t["M2P_SOURCE_GZ_B64"].get("val") if "M2P_SOURCE_GZ_B64" in t else None)
 
     for group in animations.values():
         meta_name = next((n for n in group if is_meta(n)), None)
@@ -103,7 +108,7 @@ def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = 
             engine.cleanup()
         before = len(changed)
         stored = []
-        if meta.get("M2P_SOURCE_GZ_B64") is not None:  # code: helpers and data files travel with it
+        if not _is_preset(meta):  # code: helpers and data files travel with it
             for k, v in support_tags(ir.deps, ir.files if files else {}).items():
                 if _set(root, meta, k, v):
                     changed.add(meta_name)

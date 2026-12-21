@@ -5,6 +5,28 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.4.0 (2026-12-22)
+
+- **Live code on the ribbon**: a *Live code* button, first on the Manim tab, opens the tab directly. When the
+  ribbon changes, `m2p update` clears PowerPoint's add-in cache (Mac and Windows, as Microsoft documents it;
+  other sideloaded add-ins are kept) so the new buttons show; `m2p ribbon` does it by hand.
+- **Fix: updates timing out.** The helper did its TLS handshake on the one thread that accepts connections,
+  so a single connection that opened without speaking (browsers open spare ones) froze every request until it
+  closed. Handshakes now run per connection, with a time limit.
+- Jobs report progress per recorded and compiled step (shown on the button), and stop only after 5 minutes
+  without progress or an hour in all, instead of after a fixed 10 minutes. The panel retries a dropped poll,
+  allows time to upload large animations, retries the slide download, and explains PowerPoint insert errors.
+- Compiled LaTeX is kept between jobs (`~/.manim2pptx/cache/tex`, up to 200 MB): updating a scene that redraws
+  formulas every frame went from 103 s to 39 s on the second run.
+- **Per-slide code for older decks**: slides made before 0.3.0 get their line by running the code once, stored
+  in the deck; `m2p repair` adds it too, for code and preset animations.
+- **VS Code link ends when you close the file**: a small bundled VS Code extension reports which live files
+  are open in a tab, so closing the tab or window brings the code back even while VS Code keeps running (as it
+  does on a Mac). Without it, quitting VS Code still ends the link.
+- After VS Code changes, each slide shows its own lines, followed to where they moved, instead of a "changes
+  not on the slides yet" note that hid the code.
+- Inserting an animation read every tag of every slide; it now reads the one it needs.
+
 ## 0.3.2 (2026-12-21)
 
 - Data files travel too: pictures and data a code animation reads from its own folders are recorded and

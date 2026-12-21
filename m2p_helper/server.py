@@ -34,6 +34,7 @@ from .install import describe as install_describe
 from .install import info as install_info
 from .live import LiveFolder, vscode_running
 from .sources import preset_source, scene_source
+from .vscode_ext import ensure_in_background as ensure_vscode_extension
 
 ADDIN_DIR = Path(__file__).resolve().parent / "web"
 THUMBS_DIR = Path(__file__).resolve().parent / "thumbs"
@@ -309,8 +310,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/live/file":
             try:
                 names = [n for n in q.get("deps", [""])[0].split(",") if n]
-                state = H.live.state(H.live.resolve(q.get("file", [""])[0]), names)
-                return self._json(200, {**state, "vscode": vscode_running()})
+                f = H.live.resolve(q.get("file", [""])[0])
+                state = H.live.state(f, names)
+                # editor: the file is open in a VS Code tab (None: no extension to say); vscode: VS Code is running
+                return self._json(200, {**state, "editor": H.live.editor_open(f.name), "vscode": vscode_running()})
             except (ValueError, OSError) as e:
                 return self._err(404, str(e))
         if p == "/api/user-presets":
@@ -340,9 +343,12 @@ class Handler(BaseHTTPRequestHandler):
             line = int(body.get("line") or 1)
             running = vscode_running()
             want = body.get("open", True)  # "if-running": follow the slides in VS Code, but never relaunch it
+            if want is True and not os.environ.get("M2P_NO_VSCODE_EXT"):
+                ensure_vscode_extension(CONF, wait=15)  # once per version; it tells us when the file is closed
             opened = H.live.open_in_vscode(f, line) if want is True or (want == "if-running" and running) else False
             state = {**H.live.state(f, list(deps)), "opened": opened, "folder": str(H.live.root), **dep_report}
             state["vscode"] = True if opened else running
+            state["editor"] = H.live.editor_open(f.name)
             return self._json(200, {**state, "url": f"vscode://file/{f.as_posix()}:{line}"})
         if p == "/api/scene-source":
             try:
@@ -476,15 +482,20 @@ class _Server(ThreadingHTTPServer):
     tls: ssl.SSLContext | None = None
 
     def finish_request(self, request, client_address):
-        if self.tls is not None:
-            request.settimeout(10)
-            try:
-                request = self.tls.wrap_socket(request, server_side=True)
-            except (OSError, ssl.SSLError):
-                with contextlib.suppress(OSError):
-                    request.close()
-                return
-        super().finish_request(request, client_address)
+        if self.tls is None:
+            return super().finish_request(request, client_address)
+        request.settimeout(10)
+        try:
+            conn = self.tls.wrap_socket(request, server_side=True)
+        except (OSError, ssl.SSLError):
+            with contextlib.suppress(OSError):
+                request.close()
+            return
+        try:
+            super().finish_request(conn, client_address)
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
 
     def handle_error(self, request, client_address):  # a client that went away is not news
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, ssl.SSLError)):
