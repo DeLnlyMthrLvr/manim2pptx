@@ -74,10 +74,31 @@ class LiveFolder:
             p.write_text(source, encoding="utf-8")
         return p
 
-    @staticmethod
-    def state(p: Path) -> dict:
-        st = p.stat()
-        return {"file": p.name, "path": str(p), "mtime": st.st_mtime_ns, "source": p.read_text(encoding="utf-8")}
+    def write_deps(self, deps: dict) -> dict:
+        """Helper modules next to the animations. A helper already there is kept as it is: it may hold your edits."""
+        self.ensure()
+        out = {"written": [], "kept": []}
+        for name, text in (deps or {}).items():
+            if not re.fullmatch(r"[A-Za-z_]\w*", name):
+                continue
+            f = self.root / f"{name}.py"
+            if f.exists() and f.read_text(encoding="utf-8") != text:
+                out["kept"].append(name)
+            elif not f.exists():
+                f.write_text(text, encoding="utf-8")
+                out["written"].append(name)
+        return out
+
+    def state(self, p: Path, deps: list | None = None) -> dict:
+        """The file and the helper modules it uses, as they are now; mtime is the newest of them all."""
+        st = {"file": p.name, "path": str(p), "mtime": p.stat().st_mtime_ns, "source": p.read_text(encoding="utf-8")}
+        st["deps"] = {}
+        for name in deps or []:
+            f = self.root / f"{name}.py"
+            if re.fullmatch(r"[A-Za-z_]\w*", name) and f.exists():
+                st["deps"][name] = f.read_text(encoding="utf-8")
+                st["mtime"] = max(st["mtime"], f.stat().st_mtime_ns)
+        return st
 
     def open_in_vscode(self, p: Path, line: int = 1) -> bool:
         """Open the folder and the file at `line` in VS Code. False if VS Code can't be found."""
@@ -94,6 +115,38 @@ class LiveFolder:
             return True
         except OSError:
             return False
+
+
+_running_cache: tuple[float, bool | None] = (0.0, None)
+
+
+def vscode_running() -> bool | None:
+    """Is VS Code open? None when this computer can't tell (no pgrep/tasklist). Cached for 2 seconds."""
+    global _running_cache
+    import time
+
+    if os.environ.get("M2P_VSCODE_FLAG"):  # tests: VS Code counts as open while this file exists
+        return Path(os.environ["M2P_VSCODE_FLAG"]).exists()
+    if time.time() - _running_cache[0] < 2:
+        return _running_cache[1]
+    if platform.system() == "Windows":
+        cmd = ["tasklist", "/FI", "IMAGENAME eq Code.exe", "/NH"]
+        check = lambda out: "code.exe" in out.lower()  # noqa: E731
+    else:
+        names = (
+            "Visual Studio Code|VSCodium|Code - Insiders"
+            if platform.system() == "Darwin"
+            else "(^|/)(code|codium)( |$)|/code/code"
+        )
+        cmd = ["pgrep", "-f", names]
+        check = lambda out: bool(out.strip())  # noqa: E731
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout  # noqa: S603
+        result = check(out)
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    _running_cache = (time.time(), result)
+    return result
 
 
 def vscode_cli() -> str | None:

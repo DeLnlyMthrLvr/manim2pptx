@@ -5,6 +5,17 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.3.1 (2026-12-21)
+
+- Helper modules travel with the slides: local `.py` files a scene imports (`from talk import *`) are found
+  and stored in the deck (`M2P_DEPS_GZ_B64`), and re-rendering writes them back next to the code. Older
+  decks can use the library folder `~/.manim2pptx/lib`, which every code animation imports from.
+- Clear errors for a missing module (what to put where) and a missing picture or data file.
+- Fix: helper workers kept modules from earlier jobs loaded, so a later job could run a stale helper.
+- VS Code link: the code is edited in VS Code only while linked; closing VS Code ends the link and brings the
+  code back (a last save is still applied), and Follow slides never relaunches a closed VS Code. Changes not
+  yet on the slides when the link ends can be applied (Update) or dropped (Revert).
+
 ## 0.3.0 (2026-12-21)
 
 - `m2p update`: pulls the latest code, switches a frozen install to an editable one, refreshes the

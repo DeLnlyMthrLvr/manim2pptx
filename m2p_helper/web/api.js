@@ -63,7 +63,7 @@ const API = (() => {
     sceneSource: (preset, values) => call("POST", "/api/scene-source", { preset, values }),
     completions: () => call("GET", "/api/completions"),
     liveOpen: (body) => call("POST", "/api/live/open", body),
-    liveFile: (file) => call("GET", `/api/live/file?file=${encodeURIComponent(file)}`),
+    liveFile: (file, deps = []) => call("GET", `/api/live/file?file=${encodeURIComponent(file)}&deps=${encodeURIComponent(deps.join(","))}`),
     savePreset: (name, source) => call("POST", "/api/user-presets", { name, source }),
     hasToken: () => !!token,
     setToken: (t) => { token = t; localStorage.setItem("m2p.token", t); },

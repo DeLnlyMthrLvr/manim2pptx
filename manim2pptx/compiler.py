@@ -976,6 +976,11 @@ def compile_scene(
     specs[0].tags.update(
         {
             "M2P_SOURCE_GZ_B64": src_blob,
+            **(
+                {"M2P_DEPS_GZ_B64": base64.b64encode(gzip.compress(json.dumps(ir.deps).encode())).decode("ascii")}
+                if embed_source and ir.deps
+                else {}
+            ),
             "M2P_PARAMS": json.dumps(
                 {k: v for k, v in ir.params.items() if not k.startswith("_")}, sort_keys=True, default=str
             ),

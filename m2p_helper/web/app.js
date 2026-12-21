@@ -473,6 +473,7 @@ const App = {
       const id = $("#code-template").value;
       if (ed.value.trim() && ed.value !== BLANK_SCENE && !confirm("Replace the code in the editor?")) return;
       this.ed.code.load(id ? (await API.source(id)).source : BLANK_SCENE);
+      this.codeDeps = {};
       store.set("code", ed.value);
     };
     const run = (mode) => this.codeJob(mode);
@@ -495,7 +496,7 @@ const App = {
     const opts = { pacing: "click", ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
     return { kind: "code", source: $("#code-editor").value, scene: $("#code-scene").value.trim() || null,
-             values: {}, theme: this.themeFor(), options: opts };
+             values: {}, theme: this.themeFor(), options: opts, deps: this.codeDeps || {} };
   },
   async codeJob(mode) {
     const err = $("#code-error");
@@ -570,7 +571,11 @@ const App = {
     });
     return lines.join("\n");
   },
-  isDirty() { return !!this.sv.scene && this.fullSource() !== this.sv.original; },
+  /** Unsaved: the code differs from the slides', or a helper module was edited (in VS Code). */
+  isDirty() {
+    const sv = this.sv;
+    return !!sv.scene && (this.fullSource() !== sv.original || JSON.stringify(sv.deps || {}) !== (sv.depsSaved || "{}"));
+  },
   slideDirty() {
     const dirty = this.isDirty();
     $("#slide-update").disabled = !dirty || this.busy;
@@ -646,6 +651,8 @@ const App = {
     $("#slide-name").textContent = sc.values.title || sc.name;
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
     this.sv.original = "";
+    this.sv.deps = {};
+    this.sv.depsSaved = "{}";
     this.ed.slide.load("# Loading this animation's code…");
     try {
       if (sc.kind === "preset") {
@@ -655,6 +662,8 @@ const App = {
         this.sv.sceneName = r.scene;
       } else {
         this.sv.original = await gunzipB64(sc.sourceGz);
+        this.sv.deps = await depsOf(sc);
+        this.sv.depsSaved = JSON.stringify(this.sv.deps);
         this.sv.sceneName = sc.scene || null;
         if (!this.sv.original) throw new Error("This animation has no code stored in it (its metadata was removed).");
       }
@@ -688,7 +697,7 @@ const App = {
       const clash = [...sv.edits.keys()].filter((k) => k !== "values").map(parseKey)
         .some((r) => r && r.start < sv.region.end && sv.region.start < r.end && !(r.start === sv.region.start && r.end === sv.region.end));
       if (clash) { // edits on another slide overlap this one's lines: no safe way to show both separately
-        Object.assign(sv, { allText: this.fullSource(), edits: new Map(), region: null, mode: "pending" });
+        Object.assign(sv, { allText: this.fullSource(), edits: new Map(), region: null, mode: "pending", pendingFrom: "edits" });
         pending = true;
       }
     }
@@ -701,12 +710,16 @@ const App = {
       E.values.load(sv.edits.has("values") ? sv.edits.get("values") : dedent(lines.slice(pr.start, pr.end)));
       E.values.setFirstLine(pr.start + 1);
     }
-    $("#slide-code-wrap").classList.toggle("hidden", pending);
-    $("#slide-pending").classList.toggle("hidden", !pending);
-    if (pending) {
+    const inVS = !!sv.link; // while linked, the code is edited in VS Code only
+    if (inVS) $("#slide-values-box").classList.add("hidden");
+    $("#slide-code-wrap").classList.toggle("hidden", pending || inVS);
+    $("#slide-pending").classList.toggle("hidden", !pending || inVS);
+    if (inVS) {
+      $("#slide-step").textContent = "The code is open in VS Code. It shows here again when you press Stop or close VS Code.";
+    } else if (pending) {
       $("#slide-step").textContent = "";
-      $("#slide-pending").textContent = sv.link
-        ? "Changed in VS Code. Update slides to apply it; this slide's code shows here again after that."
+      $("#slide-pending").textContent = sv.pendingFrom === "vscode"
+        ? "Changes made in VS Code are not on the slides yet. Update slides applies them; Revert drops them."
         : "Your edits reach into the code of other slides. Update slides to apply them; this slide's code shows here again after that.";
     } else if (sv.region) {
       sv.region.key = `${sv.region.start}:${sv.region.end}`;
@@ -725,7 +738,7 @@ const App = {
     const name = this.sv.sceneName && new RegExp(`^class ${this.sv.sceneName}\\b`, "m").test(source) ? this.sv.sceneName : null;
     const opts = { pacing: (sc.options || {}).pacing || (sc.kind === "preset" ? "markers" : "click"), ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
-    return { kind: "code", source, scene: name, values: {}, theme: this.sceneTheme(sc), options: opts };
+    return { kind: "code", source, scene: name, values: {}, theme: this.sceneTheme(sc), options: opts, deps: this.sv.deps || {} };
   },
   async previewSlide() {
     if (!this.sv.scene) return;
@@ -758,6 +771,7 @@ const App = {
       await PPT.replace(sc, pptx_b64, this.sv.keep);
       fill.style.width = "100%";
       this.sv.original = this.fullSource();
+      this.sv.depsSaved = JSON.stringify(this.sv.deps || {});
       Object.assign(this.sv, { uid: null, selKey: null, edits: new Map(), allText: null, linkCarry: !!this.sv.link });
       this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
     } catch (e) {
@@ -787,13 +801,16 @@ const App = {
     if (!sc) return;
     try {
       const line = this.sv.region ? this.editedLine(this.sv.region.start + 1) : 1;
-      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line });
+      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps });
       this.sv.link = { file: r.file, path: r.path, mtime: r.mtime, line };
+      this.sv.deps = { ...this.sv.deps, ...(r.deps || {}) }; // a helper already in the folder may hold your edits
       $("#slide-error").classList.add("hidden");
-      if (r.source !== this.sv.original) Object.assign(this.sv, { allText: r.source, edits: new Map(), mode: "pending" }); // panel edits went into the file
+      if (r.source !== this.sv.original) Object.assign(this.sv, { allText: r.source, edits: new Map(), mode: "pending", pendingFrom: "vscode" }); // panel edits went into the file
+      this.sv.link.sawRunning = r.vscode === true;
       $("#slide-link-file").textContent = r.path;
-      $("#slide-link-note").innerHTML = r.opened ? "" :
-        ` VS Code was not found, so open this file in it yourself (or <a href="${esc(r.url)}">try this link</a>).`;
+      $("#slide-link-note").innerHTML = (r.opened ? "" :
+        ` VS Code was not found, so open this file in it yourself (or <a href="${esc(r.url)}">try this link</a>).`) +
+        ((r.kept || []).length ? ` Using your edited ${r.kept.map((n) => esc(n) + ".py").join(", ")} from that folder.` : "");
       $("#slide-link").classList.remove("hidden");
       $("#slide-vscode").classList.add("hidden");
       this.renderSlideCode();
@@ -802,9 +819,10 @@ const App = {
       this.sv.linkPoll = setInterval(() => this.pollVSCode(), 1000);
     } catch (e) { this.notice("Could not open VS Code: " + esc(e.message), "bad"); }
   },
-  unlinkVSCode() {
+  unlinkVSCode(reason) {
     clearInterval(this.sv.linkPoll);
     this.sv.link = null;
+    if (reason) this.notice(esc(reason) + (this.isDirty() ? " Its changes are not on the slides yet: Update slides applies them, Revert drops them." : ""));
     $("#slide-link").classList.add("hidden");
     $("#slide-vscode").classList.remove("hidden");
     this.renderSlideCode();
@@ -816,15 +834,20 @@ const App = {
     if (!link || this.busy || this.sv.polling) return;
     this.sv.polling = true;
     try {
-      const r = await API.liveFile(link.file);
-      if (r.mtime === link.mtime) return;
+      const r = await API.liveFile(link.file, Object.keys(this.sv.deps || {}));
+      if (r.vscode === true) link.sawRunning = true;
+      const closed = r.vscode === false && link.sawRunning; // VS Code was open and now isn't
+      if (r.mtime === link.mtime) { if (closed) this.unlinkVSCode("VS Code was closed, so the code is back here."); return; }
       link.mtime = r.mtime;
-      if (r.source === this.fullSource()) return;
-      this.sv.allText = r.source;
-      this.sv.mode = "pending";
+      const deps = { ...this.sv.deps, ...(r.deps || {}) };
+      const depsChanged = JSON.stringify(deps) !== JSON.stringify(this.sv.deps || {});
+      if (r.source === this.fullSource() && !depsChanged) return;
+      this.sv.deps = deps;
+      if (r.source !== this.fullSource()) Object.assign(this.sv, { allText: r.source, mode: "pending", pendingFrom: "vscode" });
       this.renderSlideCode();
       this.slideDirty();
       if ($("#slide-autoupdate").checked) await this.updateSlide();
+      if (closed) this.unlinkVSCode("VS Code was closed, so the code is back here.");
     } catch (e) {
       this.notice("The VS Code file is gone: " + esc(e.message), "bad");
       this.unlinkVSCode();
@@ -839,8 +862,11 @@ const App = {
     if (key === link.shown) return;
     link.shown = key;
     try {
-      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line });
+      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps,
+                                     open: "if-running" }); // follow, but never relaunch a VS Code you closed
+      if (r.vscode === false && link.sawRunning) return this.unlinkVSCode("VS Code was closed, so the code is back here.");
       Object.assign(link, { file: r.file, path: r.path, mtime: r.mtime });
+      this.sv.deps = { ...this.sv.deps, ...(r.deps || {}) };
       $("#slide-link-file").textContent = r.path;
     } catch (e) { /* the next selection change retries */ }
   },
@@ -887,6 +913,7 @@ const App = {
   async editScene(sc) {
     if (sc.kind === "preset") return this.openPreset(sc.preset, sc.values, sc);
     this.ed.code.load(await gunzipB64(sc.sourceGz));
+    this.codeDeps = await depsOf(sc);
     $("#code-scene").value = sc.scene;
     this.show("code");
     this.notice("This animation was made from code. Edit it here and Insert; then delete the old slides from the Deck view.");
@@ -900,7 +927,7 @@ const App = {
         const spec = sc.kind === "preset"
           ? { kind: "preset", preset: sc.preset, values: sc.values, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "markers", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } }
-          : { kind: "code", source: await gunzipB64(sc.sourceGz), scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
+          : { kind: "code", source: await gunzipB64(sc.sourceGz), deps: await depsOf(sc), scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "click", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } };
         const job = await API.run(spec, (j) => { fill.style.width = `${Math.round(((done + (j.progress || 0)) / list.length) * 100)}%`; });
         const { pptx_b64 } = await API.pptx(job.id);
@@ -1085,6 +1112,10 @@ function download(b64, filename) {
   const a = el("a", { href: url, download: filename });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+/** Helper modules stored with an animation's slides ({name: source}). */
+async function depsOf(sc) {
+  try { return sc.depsGz ? JSON.parse(await gunzipB64(sc.depsGz)) : {}; } catch (e) { return {}; }
 }
 async function gunzipB64(b64) {
   if (!b64) return "";

@@ -21,7 +21,7 @@ execFileSync("python3", ["-c", `from pptx import Presentation; p=Presentation();
 const deckB64 = fs.readFileSync(deckPath).toString("base64");
 
 const helper = spawn("python3", ["-W", "ignore", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(ROOT)})
-from m2p_helper.server import serve; serve(port=${PORT}, workers=2, http=True)`], { env: { ...process.env, M2P_HOME: HOME }, stdio: ["ignore", "pipe", "pipe"] });
+from m2p_helper.server import serve; serve(port=${PORT}, workers=2, http=True)`], { env: { ...process.env, M2P_HOME: HOME, M2P_VSCODE_FLAG: path.join(HOME, "vscode-open") }, stdio: ["ignore", "pipe", "pipe"] });
 let helperLog = "";
 helper.stdout.on("data", (d) => { helperLog += d; });
 helper.stderr.on("data", (d) => { helperLog += d; });
@@ -204,6 +204,8 @@ async function main() {
     await page.click("#slide-revert");
 
     // ----- VS Code link: the animation as a file; saving it updates the slides
+    const vsFlag = path.join(HOME, "vscode-open");
+    fs.writeFileSync(vsFlag, ""); // VS Code counts as open while this file exists (test switch in live.py)
     await page.click("#slide-vscode");
     await page.waitForFunction(() => window.App.sv.link && !document.querySelector("#slide-link").classList.contains("hidden"), { timeout: 30000 });
     const link = await page.evaluate(() => window.App.sv.link);
@@ -211,7 +213,8 @@ async function main() {
     ok("VS Code gets the animation as a file in the live folder", fileText.includes("class UnitCircle(") && link.path.startsWith(path.join(HOME, "live")), link.path);
     ok("the live folder is a VS Code workspace with the right Python and a note for Claude",
        fs.existsSync(path.join(HOME, "live/.vscode/settings.json")) && fs.existsSync(path.join(HOME, "live/CLAUDE.md")));
-    ok("while linked, the panel shows the code read-only", await page.$eval("#slide-editor", (e) => e.readOnly));
+    ok("while linked, the code is edited in VS Code only (hidden in the panel)",
+       await page.$eval("#slide-code-wrap", (e) => e.classList.contains("hidden")));
     await shot("05c_vscode_link");
     fs.writeFileSync(link.path, fileText.replace(/'turns': [0-9.]+/, "'turns': 0.75")); // what a save in VS Code does
     await page.waitForFunction(() => /Updated/.test(document.querySelector("#notice").textContent) &&
@@ -219,8 +222,19 @@ async function main() {
     ok("saving the file in VS Code updates the slides", true);
     await page.waitForFunction(() => window.App.sv.scene && window.App.sv.uid && window.App.sv.link, { timeout: 30000 });
     ok("the link stays on after the update", await page.$eval("#slide-link", (e) => !e.classList.contains("hidden")));
+    fs.unlinkSync(vsFlag); // VS Code is closed
+    await page.waitForFunction(() => !window.App.sv.link && !document.querySelector("#slide-code-wrap").classList.contains("hidden"), { timeout: 30000 });
+    ok("closing VS Code ends the link and brings the code back", /VS Code was closed/.test(await page.$eval("#notice", (e) => e.textContent)));
+    const opensBefore = fs.readdirSync(path.join(HOME, "live")).length;
+    await select(rSlides[1].id);
+    await new Promise((r) => setTimeout(r, 2500));
+    ok("moving to another slide afterwards does not reopen VS Code", !(await page.evaluate(() => window.App.sv.link)) &&
+       fs.readdirSync(path.join(HOME, "live")).length === opensBefore);
+    await page.click("#slide-vscode");
+    await page.waitForFunction(() => window.App.sv.link, { timeout: 30000 });
     await page.click("#slide-unlink");
-    ok("Stop unlinks and makes the panel editable again", !(await page.$eval("#slide-editor", (e) => e.readOnly)));
+    ok("Stop ends the link and the code shows again", !(await page.$eval("#slide-code-wrap", (e) => e.classList.contains("hidden"))) &&
+       !(await page.$eval("#slide-editor", (e) => e.readOnly)));
     await select("no-such-slide");
     await page.waitForFunction(() => !document.querySelector("#slide-empty").classList.contains("hidden"), { timeout: 30000 });
     ok("a slide without an animation shows the empty state", true);

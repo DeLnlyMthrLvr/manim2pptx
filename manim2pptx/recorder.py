@@ -14,11 +14,14 @@ import inspect
 import math
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from manim import RESAMPLING_ALGORITHMS, MovingCamera, Scene, VMobject, Wait, config
 from manim.animation.transform import ReplacementTransform
 from manim.mobject.types.image_mobject import AbstractImageMobject
+
+from .deps import local_dependencies
 
 
 # --------------------------------------------------------------------------- IR types
@@ -109,6 +112,7 @@ class SceneIR:
     params: dict
     uses_markers: bool = False
     images: dict = field(default_factory=dict)  # image_key -> PNG bytes
+    deps: dict = field(default_factory=dict)  # helper modules the source imports: name -> source
 
 
 # --------------------------------------------------------------------------- recorder
@@ -439,8 +443,13 @@ def _scene_source(scene_cls) -> str:
     return ""
 
 
-def record_scene(scene_cls: type[Scene], fps: float = 30.0, params: dict | None = None) -> SceneIR:
-    """Run ``scene_cls.construct`` in recording mode and return its IR."""
+def record_scene(
+    scene_cls: type[Scene], fps: float = 30.0, params: dict | None = None, dep_folders: list | None = None
+) -> SceneIR:
+    """Run ``scene_cls.construct`` in recording mode and return its IR.
+
+    ``dep_folders``: where to look for local helper modules the scene imports (default: the scene's own
+    folder); they are stored with the slides so the scene re-renders anywhere."""
     params = dict(params or {})
     rec_cls = make_recording_class(scene_cls, fps)
     if params:
@@ -461,6 +470,10 @@ def record_scene(scene_cls: type[Scene], fps: float = 30.0, params: dict | None 
         scene._m2p_plays.append(Play(0, "wait", 0.0, [], [], [snap], snap))
         initial = snap
     source = _scene_source(scene_cls)
+    if dep_folders is None:
+        f = _source_file(scene_cls)
+        dep_folders = [Path(f).parent] if f else []
+    deps = local_dependencies(source, dep_folders) if source else {}
     if not source:
         scene._m2p_warnings.append(
             "scene source could not be captured: the slides will not be re-editable "
@@ -485,4 +498,5 @@ def record_scene(scene_cls: type[Scene], fps: float = 30.0, params: dict | None 
         params=dict(getattr(rec_cls, "PARAMS", {}) or {}),
         uses_markers=scene._m2p_uses_markers,
         images=scene._m2p_images,
+        deps=deps,
     )
