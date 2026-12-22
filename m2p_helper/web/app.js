@@ -202,10 +202,17 @@ const App = {
   clearNotice() { const n = $("#notice"); n.className = "hidden"; n.dataset.kind = ""; },
 
   bindTabs() {
-    $$("#tabs button").forEach((b) => b.addEventListener("click", () => this.show(b.dataset.view)));
+    $$("#tabs button").forEach((b) => b.addEventListener("click", () => this.openTab(b.dataset.view)));
     $("#status").addEventListener("click", () => this.connect());
   },
+  /** A tab click. The Gallery tab comes back to the animation you had open; clicked again while it shows
+   *  (like ←), it goes to the list. */
+  openTab(view) {
+    if (view === "gallery" && this.view !== "form" && this.galleryPage === "form" && this.preset) view = "form";
+    this.show(view);
+  },
   show(view) {
+    if (view === "form" || view === "gallery") this.galleryPage = view === "form" ? "form" : "list";
     this.view = view;
     const tab = view === "form" ? "gallery" : view; // a preset's form is a page of the gallery, not a tab
     $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === tab)));

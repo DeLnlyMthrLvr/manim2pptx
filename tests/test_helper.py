@@ -687,3 +687,24 @@ def test_restart_waits_for_powerpoint_then_refreshes_the_ribbon(tmp_path, monkey
     monkeypatch.setattr(ribbon, "powerpoint_running", lambda: True)
     cli._refresh_ribbon(tmp_path / "manifest.xml", wait=False)  # no terminal to wait in: leave it to the helper
     assert done == [] and "helper refreshes it" in said[-1]
+
+
+def test_determinant_morphs_point_by_point(tmp_path):
+    # the square, the arrows and the grid used to change path grid between the slides Morph pairs, so
+    # PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
+    import base64
+
+    from test_pipeline import morph_grid_changes
+
+    out = _run(
+        {
+            "kind": "preset",
+            "preset": "determinant",
+            "values": {},
+            "theme": {"name": "dark"},
+            "options": {"preview": "none"},
+        }
+    )
+    deck = tmp_path / "det.pptx"
+    deck.write_bytes(base64.b64decode(out["pptx_b64"]))
+    assert morph_grid_changes(deck) == []

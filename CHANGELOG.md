@@ -6,6 +6,18 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.0.1 (2026-12-22)
+
+- **Fix: Morph after another animation turned into a blurry zoom.** Each slide kept an object's path on a
+  grid chosen for that animation alone, so the shapes a Morph pairs across two animations could sit on
+  different grids. PowerPoint then stretches a picture of the old shape into the new one instead of moving
+  its points: in *Determinant as area* everything zoomed out and blurred before the parallelogram appeared.
+  Each object now keeps one grid for the whole scene. Re-render existing animations (**Re-render all**) to
+  pick up the fix.
+- **Fix: the Gallery tab forgot the animation you had open.** After opening an animation from the gallery
+  (and inserting it), switching to another tab and back showed the gallery's list. It now comes back to that
+  animation's form; clicking Gallery again, or ←, goes to the list.
+
 ## 1.0.0 (2026-12-22)
 
 The first stable release, after testing in real PowerPoint on the Mac. Highlights since 0.5.0 (details in

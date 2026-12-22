@@ -58,6 +58,35 @@ def test_compile_validate_metadata(mod, scene, tmp_path):
     assert len(tags) == rep.slides
     assert len({t["M2P_SCENE_UID"] for t in tags}) == 1
     assert "M2P_SOURCE_GZ_B64" in tags[0] and "M2P_PARAMS" in tags[0]
+    assert morph_grid_changes(out) == []
+
+
+def morph_grid_changes(path) -> list[str]:
+    """Shapes that a Morph pairs (same name on both slides) but whose path grids differ: PowerPoint then
+    stretches a picture of the old shape instead of morphing its points (a blurry zoom)."""
+    import re
+    import zipfile
+
+    z = zipfile.ZipFile(path)
+    n = len([f for f in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", f)])
+
+    def grids(i):
+        x = z.read(f"ppt/slides/slide{i}.xml").decode()
+        sps = re.findall(r"<p:sp>.*?</p:sp>", x, re.S)
+        found = ((re.search(r'name="([^"]+)"', sp), re.search(r'<a:path w="(\d+)"', sp)) for sp in sps)
+        return {m.group(1): g.group(1) for m, g in found if g}, "p159:morph" in x
+
+    bad = []
+    for i in range(2, n + 1):
+        after, morph = grids(i)
+        if morph:
+            before, _ = grids(i - 1)
+            bad += [
+                f"slide {i}: {nm} {before[nm]} -> {after[nm]}"
+                for nm in before.keys() & after.keys()
+                if before[nm] != after[nm]
+            ]
+    return bad
 
 
 def test_weight_budget_switches_heavy_3d_to_densified_morph(tmp_path):
