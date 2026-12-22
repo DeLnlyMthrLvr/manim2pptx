@@ -20,7 +20,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from .xml import parse_part
+from .safe_xml import parse_part
 
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 TAG = f"{{{P_NS}}}tag"

@@ -7,7 +7,7 @@ import io
 import posixpath
 import zipfile
 
-from .xml import parse_part
+from .safe_xml import parse_part
 
 NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
