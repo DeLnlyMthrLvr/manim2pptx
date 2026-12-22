@@ -14,6 +14,9 @@ code runs.
   its points: in *Determinant as area* everything zoomed out and blurred before the parallelogram appeared.
   Each object now keeps one grid for the whole scene. Re-render existing animations (**Re-render all**) to
   pick up the fix.
+- **Fix: the Gallery tab forgot the animation you had open.** After opening an animation from the gallery
+  (and inserting it), switching to another tab and back showed the gallery's list. It now comes back to that
+  animation's form; clicking Gallery again, or ←, goes to the list.
 
 ## 1.0.0 (2026-12-22)
 

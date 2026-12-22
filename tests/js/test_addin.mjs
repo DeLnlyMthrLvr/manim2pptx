@@ -95,6 +95,16 @@ async function main() {
     await page.waitForFunction(() => (document.querySelector("#preview-img").getAttribute("src") || "").startsWith("data:image"), { timeout: 60000 });
     ok("form opens with a live preview", true);
     const fields = await page.$$eval("#form .field", (f) => f.map((x) => x.dataset.name));
+    await page.click('#tabs [data-view="deck"]');
+    await page.click('#tabs [data-view="gallery"]');
+    const back = await page.evaluate(() => [App.view, document.querySelector("#view-form").classList.contains("active")]);
+    ok("the Gallery tab comes back to the open animation after another tab", back[0] === "form" && back[1], JSON.stringify(back));
+    await page.click('#tabs [data-view="gallery"]');
+    ok("clicking Gallery again goes to the list", await page.evaluate(() => App.view === "gallery"));
+    await page.click('#tabs [data-view="deck"]');
+    await page.click('#tabs [data-view="gallery"]');
+    ok("and stays on the list after that", await page.evaluate(() => App.view === "gallery"));
+    await page.evaluate(() => App.show("form")); // back to the same form, as it was
     ok("form generated from the schema", ["f", "x_range", "interval", "counts", "rule"].every((n) => fields.includes(n)), fields.join(","));
     await shot("02_form");
     const before = await page.$eval("#preview-img", (i) => i.src.length);
@@ -113,6 +123,9 @@ async function main() {
     await sleep(400);
     await page.click("#btn-insert");
     await page.waitForFunction(() => /Inserted/.test(document.querySelector("#notice").textContent), { timeout: 120000 });
+    await page.click('#tabs [data-view="deck"]');
+    await page.click('#tabs [data-view="gallery"]');
+    ok("after inserting, the Gallery tab still shows the animation's form", await page.evaluate(() => App.view === "form"));
     const deck1 = await page.evaluate(() => window.__ppt.slides.map((s) => ({ id: s.id, tags: s.tags, shapes: s.shapes })));
     ok("insert places slides in the deck", deck1.length >= 3, `${deck1.length} slides`);
     ok("inserted slides carry the preset and values", deck1[0].tags.M2P_PRESET === "riemann_sum" &&
