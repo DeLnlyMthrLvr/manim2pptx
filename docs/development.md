@@ -20,7 +20,7 @@ and checks the slides that result. Set `CHROME=/path/to/chrome` if Chrome is not
 | Ribbon and preset icons | `python -m m2p_helper.icons` |
 | Schema check of a deck | `python tools/validate.py out.pptx` (schemas in `tests/schemas/`) |
 | Test and stress decks | `python tools/build_test_deck.py`, `python tools/build_stress_deck.py` |
-| README animation | Export the demo deck from PowerPoint (File > Export > MP4), then cut the moving parts with ffmpeg into `docs/images/slides.gif` (about 800 px wide, 12 fps, 48 colours) |
+| README animation | `python tools/readme_animation.py` (writes `docs/images/slides.gif`) |
 
 CI (`.github/workflows/ci.yml`) runs the linter, the Python tests and both JavaScript suites on every push
 and pull request.

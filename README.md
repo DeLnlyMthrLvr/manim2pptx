@@ -1,8 +1,6 @@
 # manim2pptx
 
-![A lecture deck playing in PowerPoint: a shear moves the whole plane, then the unit square becomes a parallelogram whose area is the determinant, with a footer and slide numbers on each slide](docs/images/slides.gif)
-
-*A short lecture made with the add-in, exported from PowerPoint as video: every frame is PowerPoint drawing its own shapes.*
+![Four presets as their PowerPoint slides play: a linear map shearing a grid, a Riemann sum refining under a curve, a Fourier series closing in on a square wave, and gradient descent walking down a loss surface](docs/images/slides.gif)
 
 3Blue1Brown-style [Manim](https://www.manim.community) animations, built inside PowerPoint as **native
 slides**. Pick a preset or write a scene, and the add-in turns every frame into real PowerPoint shapes,
