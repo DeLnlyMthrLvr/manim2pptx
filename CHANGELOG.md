@@ -5,6 +5,25 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.9.0 (2026-12-22)
+
+Polish before 1.0. After updating, quit PowerPoint once and reopen it (the ribbon's icons changed).
+
+- **Palettes.** Look offers eight built-in palettes (Dark 3Blue1Brown, Light, Chalkboard, Paper, Nord,
+  Solarized light, a colour-blind-safe one, high contrast) and your own, made in Settings from a copy of any
+  of them and saved by the helper (`palettes.json`). An animation stores all its colours in its slides, so it
+  re-renders the same where that palette doesn't exist. Colours read from slides are checked to be colours.
+- **Font** for slide titles and the footer, in Settings. Maths and labels keep LaTeX's font, so they look
+  the same on Windows, Mac and Linux.
+- **Footer and slide numbers**, set per presentation in Settings: footer text (author, email) and numbers on
+  every slide but the first, one number per animation. They follow slides added, moved or deleted by hand.
+- **A section per animation.** Inserted animations are grouped in the slide sorter under their name.
+- **VS Code gets only this presentation's code.** Each presentation has its own folder in the live folder,
+  and VS Code opens that one. Files from before stay where they were, outside these folders.
+- **The panel follows PowerPoint's light and dark theme**, also when it changes while the panel is open.
+- **No more Animation tab.** A preset's form opens from the gallery or the ribbon, as a page of the gallery.
+- **Ribbon menus offer every icon size** Office lists, so PowerPoint needn't scale the pictures in menus.
+
 ## 0.5.0 (2026-12-22)
 
 Security review before the repository goes public. After updating, quit PowerPoint once and reopen it: the

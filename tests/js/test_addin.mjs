@@ -132,6 +132,8 @@ async function main() {
     await page.click("#pal-new");
     await page.$eval("#pal-name", (i) => { i.value = "Uni colours"; });
     await page.$eval('#pal-colours input[data-k="background"]', (i) => { i.value = "#f4f1ea"; i.dispatchEvent(new Event("input")); });
+    await page.$eval("#pal-editor", (e) => e.scrollIntoView());
+    await shot("04a_palette_editor");
     await page.click("#pal-save");
     await page.waitForFunction(() => /Saved/.test(document.querySelector("#notice").textContent), { timeout: 10000 });
     const saved = JSON.parse(fs.readFileSync(path.join(HOME, "palettes.json"), "utf8")).custom;

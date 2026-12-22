@@ -61,7 +61,7 @@ preview updates, and insert. **Gallery** shows them all. **From code** takes any
 **Live code** (first button on the tab) shows the code behind the slide in view. Edit it, press
 **Update slides** (Ctrl+Enter), and only that animation's slides are rebuilt. **VS Code** opens the
 animation there instead, with autocomplete and Claude; each save updates the slides, and the code comes
-back to the panel when you close the file.
+back to the panel when you close the file. VS Code gets only this presentation's code.
 
 **Code from other people's presentations.** A code animation keeps its Python in the slides, so before
 running code that came with a presentation (to update or re-render it), the panel asks you. Presets never
@@ -71,8 +71,14 @@ need asking. More in [SECURITY.md](SECURITY.md).
 animation (after a theme change, say); **Animations in deck** lists them all; **Remove metadata** strips
 the stored settings before sharing a deck outside your team.
 
-**Look and clicks.** *Match presentation* takes your deck's colours, fonts and slide size; *Dark
-(3Blue1Brown)*, *Light* and *Chalkboard* are fixed looks. Animations advance one click per step by default.
+**Look and clicks.** *Match presentation* takes your deck's colours, fonts and slide size. Or pick a
+palette (Dark 3Blue1Brown, Light, Chalkboard, Nord, a colour-blind-safe one and more), or make your own in
+**Settings**, along with the font for titles. Animations advance one click per step by default, and each
+one gets its own section in the slide sorter.
+
+**Footer and slide numbers.** In **Settings**, set a footer (your name and email, say) and slide numbers
+for the presentation. They go on every slide but the first and stay up to date as slides come and go; all
+the slides of one animation share one number.
 
 **Without PowerPoint open.** `m2p open` shows the same interface in a browser and downloads .pptx files.
 

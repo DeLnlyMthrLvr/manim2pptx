@@ -329,7 +329,9 @@ def render(name: str, size: int) -> bytes:
     return buf.getvalue()
 
 
-MENU_SIZES = (16, 32, 80)  # what Office asks for on menu items
+# Menu items: the required 16, 32 and 80 px and the optional sizes Office lists, so it never has to scale a
+# picture to fit a menu (the Mac uses the in-between sizes on Retina screens).
+MENU_SIZES = (16, 20, 24, 32, 40, 48, 64, 80)
 
 
 def preset_icons() -> dict:

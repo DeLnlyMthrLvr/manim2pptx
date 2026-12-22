@@ -305,22 +305,70 @@ def _is_hex(v) -> bool:
 
 # Built-in palettes: background, text, muted (secondary text), grid, and six accents in order of use.
 PALETTES: dict[str, dict] = {
-    "dark": {"label": "Dark (3Blue1Brown)", "background": "#0F1117", "text": "#ECEFF4", "muted": "#8A8F98",
-             "grid": "#2A2F3A", "accents": ["#58C4DD", "#F4D35E", "#FC6255", "#83C167", "#F2A65A", "#9A72AC"]},
-    "light": {"label": "Light", "background": "#FFFFFF", "text": "#1F2328", "muted": "#6B7280", "grid": "#E5E7EB",
-              "accents": ["#1F77B4", "#D62728", "#2CA02C", "#FF7F0E", "#9467BD", "#8C564B"]},
-    "chalk": {"label": "Chalkboard", "background": "#1E3A2F", "text": "#F1F5EE", "muted": "#A9BCB0", "grid": "#2F5244",
-              "accents": ["#FFE08A", "#8FD3FF", "#FF9B8F", "#B8F2A0", "#F5B971", "#D7B8FF"]},
-    "paper": {"label": "Paper", "background": "#FBF7EF", "text": "#2B2622", "muted": "#7A7066", "grid": "#E7DFD2",
-              "accents": ["#2F5D8A", "#B5452B", "#4F7A3A", "#C78A1C", "#6B4C8A", "#2C7C7A"]},
-    "nord": {"label": "Nord", "background": "#2E3440", "text": "#ECEFF4", "muted": "#9AA3B2", "grid": "#3B4252",
-             "accents": ["#88C0D0", "#EBCB8B", "#BF616A", "#A3BE8C", "#D08770", "#B48EAD"]},
-    "solarized": {"label": "Solarized light", "background": "#FDF6E3", "text": "#073642", "muted": "#657B83",
-                  "grid": "#EEE8D5", "accents": ["#268BD2", "#DC322F", "#859900", "#B58900", "#6C71C4", "#2AA198"]},
-    "colorblind": {"label": "Colour-blind safe (light)", "background": "#FFFFFF", "text": "#1A1A1A", "muted": "#666666",
-                   "grid": "#E6E6E6", "accents": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9"]},
-    "contrast": {"label": "High contrast", "background": "#000000", "text": "#FFFFFF", "muted": "#C8C8C8",
-                 "grid": "#3A3A3A", "accents": ["#00D7FF", "#FFE600", "#FF5A5A", "#5CFF7A", "#FFA53D", "#D59BFF"]},
+    "dark": {
+        "label": "Dark (3Blue1Brown)",
+        "background": "#0F1117",
+        "text": "#ECEFF4",
+        "muted": "#8A8F98",
+        "grid": "#2A2F3A",
+        "accents": ["#58C4DD", "#F4D35E", "#FC6255", "#83C167", "#F2A65A", "#9A72AC"],
+    },
+    "light": {
+        "label": "Light",
+        "background": "#FFFFFF",
+        "text": "#1F2328",
+        "muted": "#6B7280",
+        "grid": "#E5E7EB",
+        "accents": ["#1F77B4", "#D62728", "#2CA02C", "#FF7F0E", "#9467BD", "#8C564B"],
+    },
+    "chalk": {
+        "label": "Chalkboard",
+        "background": "#1E3A2F",
+        "text": "#F1F5EE",
+        "muted": "#A9BCB0",
+        "grid": "#2F5244",
+        "accents": ["#FFE08A", "#8FD3FF", "#FF9B8F", "#B8F2A0", "#F5B971", "#D7B8FF"],
+    },
+    "paper": {
+        "label": "Paper",
+        "background": "#FBF7EF",
+        "text": "#2B2622",
+        "muted": "#7A7066",
+        "grid": "#E7DFD2",
+        "accents": ["#2F5D8A", "#B5452B", "#4F7A3A", "#C78A1C", "#6B4C8A", "#2C7C7A"],
+    },
+    "nord": {
+        "label": "Nord",
+        "background": "#2E3440",
+        "text": "#ECEFF4",
+        "muted": "#9AA3B2",
+        "grid": "#3B4252",
+        "accents": ["#88C0D0", "#EBCB8B", "#BF616A", "#A3BE8C", "#D08770", "#B48EAD"],
+    },
+    "solarized": {
+        "label": "Solarized light",
+        "background": "#FDF6E3",
+        "text": "#073642",
+        "muted": "#657B83",
+        "grid": "#EEE8D5",
+        "accents": ["#268BD2", "#DC322F", "#859900", "#B58900", "#6C71C4", "#2AA198"],
+    },
+    "colorblind": {
+        "label": "Colour-blind safe (light)",
+        "background": "#FFFFFF",
+        "text": "#1A1A1A",
+        "muted": "#666666",
+        "grid": "#E6E6E6",
+        "accents": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9"],
+    },
+    "contrast": {
+        "label": "High contrast",
+        "background": "#000000",
+        "text": "#FFFFFF",
+        "muted": "#C8C8C8",
+        "grid": "#3A3A3A",
+        "accents": ["#00D7FF", "#FFE600", "#FF5A5A", "#5CFF7A", "#FFA53D", "#D59BFF"],
+    },
 }
 
 
@@ -341,7 +389,10 @@ class Theme:
     def preset(cls, name: str) -> Theme:
         """A built-in palette by id (see PALETTES); unknown ids give the default, Dark (3Blue1Brown)."""
         p = PALETTES.get(name) or PALETTES["dark"]
-        return cls(name=name if name in PALETTES else "dark", **{k: (list(v) if k == "accents" else v) for k, v in p.items() if k != "label"})
+        return cls(
+            name=name if name in PALETTES else "dark",
+            **{k: (list(v) if k == "accents" else v) for k, v in p.items() if k != "label"},
+        )
 
     @classmethod
     def from_dict(cls, d: dict | None) -> Theme:

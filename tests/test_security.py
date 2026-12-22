@@ -216,8 +216,15 @@ def test_palettes_are_checked_and_saved(helper):
     status, body, _ = call("GET", "/api/palettes", key=helper)
     data = json.loads(body)
     assert status == 200 and {p["id"] for p in data["builtin"]} >= {"dark", "light", "chalk", "colorblind"}
-    mine = {"id": "custom-abc", "label": "Uni", "background": "#ffffff", "text": "#000000", "muted": "#777777",
-            "grid": "#eeeeee", "accents": ["#112233"] * 6}
+    mine = {
+        "id": "custom-abc",
+        "label": "Uni",
+        "background": "#ffffff",
+        "text": "#000000",
+        "muted": "#777777",
+        "grid": "#eeeeee",
+        "accents": ["#112233"] * 6,
+    }
     status, body, _ = call("POST", "/api/palettes", {"custom": [mine]}, key=helper)
     assert status == 200 and json.loads(body)["custom"][0]["background"] == "#FFFFFF"
     bad = {**mine, "text": "red; } @import"}
@@ -232,5 +239,7 @@ def test_slide_themes_keep_only_colours():
     from m2p_presets.core import Theme
 
     t = Theme.from_dict({"name": "custom-x", "background": "#010203", "text": "url(x)", "accents": ["#111111"] * 2})
-    assert t.background == "#010203" and t.text == Theme.preset("dark").text and t.accents == Theme.preset("dark").accents
+    assert (
+        t.background == "#010203" and t.text == Theme.preset("dark").text and t.accents == Theme.preset("dark").accents
+    )
     assert Theme.from_dict({"name": "nord"}).background == "#2E3440"
