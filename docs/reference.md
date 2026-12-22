@@ -197,16 +197,21 @@ also carry the full palette it was made with, so it re-renders the same on a com
 
 ## Updating, in detail
 
-`m2p update` pulls the latest code, reinstalls if needed, writes the manifest, installs the VS Code
-extension, and restarts the helper. Install with `pip install -e .`: a plain `pip install .` copies the
-code into the environment, so later pulls never reach it; `m2p` notices such a copy, warns, and
-`m2p update` switches it to an editable install. `m2p --version` shows the version and git commit.
+`m2p restart` (also called `m2p update`) is the one command after an update. It fast-forwards the clone if
+there is new code (and carries on with the code on disk if it can't: no network, local changes, a branch of
+your own), reinstalls only when the dependencies in `pyproject.toml` changed, then finishes in a fresh
+process on the new code: it writes the manifest, updates the VS Code extension if its version is old,
+restarts the helper and refreshes the ribbon if it changed. `--no-pull` skips fetching. Install with
+`pip install -e .`: a plain `pip install .` copies the code into the environment, so later pulls never
+reach it; `m2p` notices such a copy, warns, and `m2p restart` switches it to an editable install.
+`m2p --version` shows the version and git commit.
 
 PowerPoint keeps its own copy of the ribbon. When the Manim tab changed, its add-in cache must be cleared,
 as [Microsoft documents](https://learn.microsoft.com/office/dev/add-ins/testing/clear-cache), and only
-while PowerPoint is closed. `m2p update` does this if PowerPoint is closed; otherwise the helper does it as
-soon as you quit PowerPoint, and the side panel tells you to. Other add-ins you sideloaded are kept.
-`m2p ribbon` does it by hand.
+while PowerPoint is closed. If PowerPoint is open, `m2p restart` waits for you to quit it, clears the cache
+from the terminal (which has the access macOS asks for) and opens PowerPoint again. Without a terminal
+the helper does it as soon as you quit PowerPoint, and the side panel tells you to. Other add-ins you
+sideloaded are kept. `m2p ribbon` does it by hand, even when nothing changed.
 
 ## Limitations
 

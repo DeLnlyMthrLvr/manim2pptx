@@ -298,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "version": __version__,
                     "install": H.install,
-                    # the clone has moved on since this helper started (pulled without `m2p update`)
+                    # the clone has moved on since this helper started (pulled without `m2p restart`)
                     "behind": _behind(H.install),
                     "manim": _ver("manim"),
                     "python": sys.version.split()[0],
