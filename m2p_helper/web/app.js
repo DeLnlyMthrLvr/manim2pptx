@@ -111,6 +111,15 @@ const App = {
         this.notice(`The helper runs a frozen copy of your code, so <code>git pull</code> does not reach it. ` +
           `In a terminal, run <code>m2p update</code> once.`, "bad");
       }
+      const rib = h.ribbon || {};
+      if (rib.state === "waiting" && !this.warnedRibbon) {
+        this.warnedRibbon = true;
+        this.notice("The Manim tab has new buttons. Quit PowerPoint completely (Cmd+Q on a Mac) and open it again " +
+          "to see them: the helper refreshes the tab while PowerPoint is closed.");
+      } else if (rib.state === "failed" && !this.warnedRibbonFail) {
+        this.warnedRibbonFail = true;
+        this.notice(`The Manim tab could not be refreshed: ${esc(rib.message)} With PowerPoint closed, run <code>m2p ribbon</code> in a terminal.`, "bad");
+      }
       if (!this.catalog) {
         this.catalog = await API.presets();
         API.completions().then((r) => { this.words = r.words || []; }).catch(() => {});

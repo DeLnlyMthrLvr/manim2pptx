@@ -88,8 +88,9 @@ m2p update      # pulls the latest code, makes sure it is what runs, refreshes t
 ```
 
 Then quit PowerPoint completely (Cmd+Q on a Mac) and reopen it. PowerPoint keeps its own copy of the ribbon,
-so when the Manim tab changed, `m2p update` clears PowerPoint's add-in cache (as Microsoft documents it) to show
-the new buttons; if PowerPoint is open it asks you to quit it and run `m2p ribbon`. `m2p --version` shows the
+so when the Manim tab changed, its add-in cache must be cleared (as Microsoft documents it) to show the new
+buttons. `m2p update` does it if PowerPoint is closed; otherwise the helper does it as soon as you quit
+PowerPoint, and the side panel tells you to. `m2p ribbon` does it by hand. `m2p --version` shows the
 version and the git commit that runs. Install with `pip install -e .` as above: a plain `pip install .` copies the code into the
 environment, so later pulls never reach it. `m2p` notices such a copy, warns on every command and in the side
 panel, and `m2p update` switches it to an editable install.
@@ -112,7 +113,8 @@ m2p uninstall   # undo everything setup did
 
 ![The side panel: a preset's form with live preview, and the list of animations in the deck](docs/images/taskpane.jpg)
 
-**The ribbon.** The Manim tab has one menu per subject; picking a preset opens its form directly.
+**The ribbon.** The Manim tab has one menu per subject, each preset with its own small picture; picking one
+opens its form directly.
 **Gallery** shows every preset with thumbnails and search. **From code** opens the code editor.
 **Live code**, the first button, opens the Live code tab.
 
@@ -360,7 +362,7 @@ request that changes what users see, and list the changes in [CHANGELOG.md](CHAN
 | "The code imports 'talk', which is not installed" | A deck made before 0.3.1: `m2p repair deck.pptx --from <folder with talk.py>` (or put `talk.py` in `~/.manim2pptx/lib`). |
 | "The code reads a file that is not on this computer" | A picture or data file the code loads is missing; put it where the message says. |
 | New features don't show up after a `git pull` | `m2p update`, then quit and reopen PowerPoint. `m2p status` says if the running helper isn't the code in your clone. |
-| New ribbon buttons don't show up | Quit PowerPoint, run `m2p ribbon`, reopen; on a Mac, then **Home > Add-ins > Manim** once if the tab is missing. |
+| New ribbon buttons don't show up | Quit PowerPoint completely and reopen it (the helper refreshes the tab while it is closed). Still old: quit, run `m2p ribbon`, reopen; on a Mac, then **Home > Add-ins > Manim** once if the tab is missing. |
 | Live code shows the whole animation for an older deck | Wait a few seconds on that slide: the panel finds each slide's line and stores it. Or `m2p repair deck.pptx`. |
 | An update takes long | The button says which step it is recording or building. Scenes that redraw a formula every frame are slow the first time; compiled LaTeX is kept, so later updates are faster. A job stops only after 5 minutes without progress. |
 

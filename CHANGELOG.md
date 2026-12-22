@@ -5,6 +5,15 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.4.1 (2026-12-22)
+
+- Every preset has its own icon in the ribbon's menus (change of basis, determinant, eigenvectors… no longer
+  share their subject's icon). Your own presets keep their subject's icon.
+- The Manim tab refreshes itself: after an update that changed the ribbon, the helper waits until PowerPoint
+  is closed and then clears its add-in cache, so quitting and reopening PowerPoint is enough. The side panel
+  says when that is needed, and explains if macOS refused access (then `m2p ribbon` in a terminal).
+- Clearing the cache no longer stops on a file it may not delete; it says which and why.
+
 ## 0.4.0 (2026-12-22)
 
 - **Live code on the ribbon**: a *Live code* button, first on the Manim tab, opens the tab directly. When the

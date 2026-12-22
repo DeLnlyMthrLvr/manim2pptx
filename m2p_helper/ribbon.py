@@ -14,6 +14,8 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 OS = {"Darwin": "mac", "Windows": "windows"}.get(platform.system(), "linux")
@@ -63,28 +65,43 @@ def cache_dirs() -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
-def _empty(d: Path) -> None:
-    for item in d.iterdir():
-        if item.is_dir() and not item.is_symlink():
-            shutil.rmtree(item, ignore_errors=True)
-        else:
-            item.unlink(missing_ok=True)
+def _empty(d: Path) -> list[str]:
+    """Empty a folder; returns what could not be removed."""
+    failed = []
+
+    def note(_fn, path, _exc):
+        failed.append(str(path))
+
+    try:
+        items = list(d.iterdir())
+    except OSError:
+        return [str(d)]
+    for item in items:
+        try:
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item, onerror=note)
+            else:
+                item.unlink(missing_ok=True)
+        except OSError:
+            failed.append(str(item))
+    return failed
 
 
-def clear_cache(manifest: Path) -> list[Path]:
-    """Empty PowerPoint's add-in caches (PowerPoint must be closed), then sideload the manifests again."""
+def clear_cache(manifest: Path) -> tuple[list[Path], list[str]]:
+    """Empty PowerPoint's add-in caches (PowerPoint must be closed), then sideload the manifests again.
+    Returns the folders cleared and anything that could not be removed."""
     others = {}
     if OS == "mac" and MAC_WEF.is_dir():  # other add-ins sideloaded into PowerPoint: kept
         others = {f.name: f.read_bytes() for f in MAC_WEF.glob("*.xml") if f.name != OURS}
-    cleared = cache_dirs()
+    cleared, failed = cache_dirs(), []
     for d in cleared:
-        _empty(d)
+        failed += _empty(d)
     if OS == "mac":
         MAC_WEF.mkdir(parents=True, exist_ok=True)
         for name, data in others.items():
             (MAC_WEF / name).write_bytes(data)
         shutil.copy(manifest, MAC_WEF / OURS)
-    return cleared
+    return cleared, failed
 
 
 def _stamp(home: Path) -> Path:
@@ -108,7 +125,14 @@ def refresh(manifest: Path, home: Path, say=print, force: bool = False) -> bool:
     if powerpoint_running():
         say("The Manim tab has changed. Quit PowerPoint completely (on a Mac: Cmd+Q), then run: m2p ribbon")
         return False
-    cleared = clear_cache(manifest)
+    cleared, failed = clear_cache(manifest)
+    if failed:
+        say(
+            f"Could not clear {len(failed)} items of PowerPoint's add-in cache (first: {failed[0]}). macOS may "
+            "have asked whether Terminal may access other apps' data: allow it (or give Terminal Full Disk "
+            "Access in System Settings > Privacy & Security), then run: m2p ribbon"
+        )
+        return False
     shutil.copy(manifest, _stamp(home))
     say(
         "Cleared PowerPoint's add-in cache, so it loads the current Manim tab"
@@ -117,3 +141,41 @@ def refresh(manifest: Path, home: Path, say=print, force: bool = False) -> bool:
     if OS == "mac":
         say("Open PowerPoint and a presentation; if the Manim tab isn't there, choose Home > Add-ins > Manim once.")
     return True
+
+
+class Watch:
+    """In the running helper: when the ribbon changed (after an update) PowerPoint shows its cached tab until
+    its cache is cleared, which needs PowerPoint closed. This waits for that and refreshes then, so quitting
+    PowerPoint and reopening it is all it takes. `state`: current, waiting (for PowerPoint to close), failed."""
+
+    def __init__(self, manifest: Path, home: Path, registered):
+        self.manifest, self.home, self.registered = manifest, home, registered
+        self.state, self.message = "current", ""
+
+    def start(self) -> Watch:
+        if OS in ("mac", "windows"):
+            threading.Thread(target=self._run, name="m2p-ribbon", daemon=True).start()
+        return self
+
+    def check(self) -> bool:
+        """One look; True when nothing is left to do."""
+        if not self.registered() or not self.manifest.exists() or not changed(self.manifest, self.home):
+            self.state = "current"
+            return False
+        if powerpoint_running():
+            self.state = "waiting"
+            return False
+        lines = []
+        ok = refresh(self.manifest, self.home, say=lines.append)
+        self.state, self.message = ("current", "") if ok else ("failed", " ".join(lines))
+        return not ok
+
+    def _run(self):
+        while True:
+            try:
+                if self.check():
+                    return  # failed: `m2p ribbon` from a terminal, where macOS can ask for access
+            except Exception as e:  # noqa: BLE001
+                self.state, self.message = "failed", str(e)
+                return
+            time.sleep(4)

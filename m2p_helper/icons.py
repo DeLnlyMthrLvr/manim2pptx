@@ -323,17 +323,26 @@ def render(name: str, size: int) -> bytes:
         c.translate(16, 16)
         c.scale(1.04, 1.04)
         c.translate(-16, -16)
-    ICONS[name](c)
+    (ICONS.get(name) or preset_icons()[name])(c)
     buf = io.BytesIO()
     s.write_to_png(buf)
     return buf.getvalue()
 
 
+MENU_SIZES = (16, 32, 80)  # what Office asks for on menu items
+
+
+def preset_icons() -> dict:
+    from .preset_icons import ICONS as P
+
+    return P
+
+
 def build(out: Path = OUT) -> int:
     out.mkdir(parents=True, exist_ok=True)
     n = 0
-    for name in ICONS:
-        for size in SIZES:
+    for name in [*ICONS, *preset_icons()]:
+        for size in SIZES if name in ICONS else MENU_SIZES:
             (out / f"{name}-{size}.png").write_bytes(render(name, size))
             n += 1
     return n

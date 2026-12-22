@@ -17,7 +17,8 @@ from __future__ import annotations
 from xml.sax.saxutils import quoteattr
 
 from . import __version__
-from .icons import CATEGORY_ICON
+from .icons import CATEGORY_ICON, MENU_SIZES
+from .preset_icons import ICONS as PRESET_ICONS
 
 ADDIN_ID = "6f1d2a5e-3b7c-4c5e-9a3e-2f8b1c0d4e77"
 SIZES = (16, 32, 80)
@@ -48,10 +49,14 @@ def build_manifest(base_url: str, catalog: dict) -> str:
         long[key] = _clip(text, 250)
         return key
 
-    def icon(name):
-        for n in SIZES:
+    def icon(name, sizes=SIZES):
+        for n in sizes:
             images[f"I.{name}.{n}"[:32]] = f"{base}/icons/{name}-{n}.png"
-        return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{f"I.{name}.{n}"[:32]}"/>' for n in SIZES) + "</Icon>"
+        return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{f"I.{name}.{n}"[:32]}"/>' for n in sizes) + "</Icon>"
+
+    def preset_icon(pid, cat):  # its own picture; your own presets show their subject's
+        own = f"p_{pid}"
+        return icon(own, MENU_SIZES) if own in PRESET_ICONS else icon(CATEGORY_ICON.get(cat, "gallery"))
 
     def fn_action(fn):
         return f'<Action xsi:type="ExecuteFunction"><FunctionName>{fn}</FunctionName></Action>'
@@ -77,7 +82,7 @@ def build_manifest(base_url: str, catalog: dict) -> str:
                 f'<Item id="M2P.P.{pid}"><Label resid="{s(("P." + pid)[:32], p["name"])}"/>'
                 f'<Supertip><Title resid="{("P." + pid)[:32]}"/>'
                 f'<Description resid="{lng(("PD." + pid)[:32], p.get("description", p["name"]))}"/></Supertip>'
-                f"{icon(ico)}{fn_action('p_' + pid)}</Item>"
+                f"{preset_icon(pid, cat)}{fn_action('p_' + pid)}</Item>"
             )
         items.append(
             f'<Item id="M2P.C.{i}.all"><Label resid="{s(f"CA.{i}", "Browse all in the gallery…")}"/>'
