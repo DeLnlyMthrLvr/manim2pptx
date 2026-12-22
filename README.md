@@ -54,15 +54,19 @@ while PowerPoint is open, it asks you to quit PowerPoint and opens it again once
 
 ## Using it
 
-![The side panel: a preset's form with live preview, and the list of animations in the deck](docs/images/taskpane.jpg)
+![PowerPoint's Manim tab with the Linear algebra menu open: Change of basis, Determinant as area, Eigenvectors, Linear map on a grid, Vector addition](docs/images/ribbon.jpg)
 
 **Insert an animation.** The Manim tab has a menu per subject; pick a preset, adjust its form while the
 preview updates, and insert. **Gallery** shows them all. **From code** takes any Manim scene.
+
+![The side panel after inserting Determinant as area: its form with a live preview of the parallelogram and the Insert slides button, next to the new slides in the slide list](docs/images/form.jpg)
 
 **Live code** (first button on the tab) shows the code behind the slide in view. Edit it, press
 **Update slides** (Ctrl+Enter), and only that animation's slides are rebuilt. **VS Code** opens the
 animation there instead, with autocomplete and Claude; each save updates the slides, and the code comes
 back to the panel when you close the file. VS Code gets only this presentation's code.
+
+![Live code for a slide of the Determinant animation: the preset's values and the lines of code behind that slide, with Update slides, Preview and VS Code buttons](docs/images/live-code.jpg)
 
 **Code from other people's presentations.** A code animation keeps its Python in the slides, so before
 running code that came with a presentation (to update or re-render it), the panel asks you. Presets never
@@ -80,6 +84,8 @@ own there, along with the font for titles. Animations advance one click per step
 **Footer and slide numbers.** In **Settings**, set a footer (your name and email, say) and slide numbers
 for the presentation. They go on every slide but the first and stay up to date as slides come and go; all
 the slides of one animation share one number.
+
+![Settings: the presentation's theme, a footer with slide numbers (visible at the bottom of the slide), and the palettes, with the one in use marked](docs/images/settings.jpg)
 
 **Without PowerPoint open.** `m2p open` shows the same interface in a browser and downloads .pptx files.
 
