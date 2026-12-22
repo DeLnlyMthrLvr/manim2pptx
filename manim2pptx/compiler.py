@@ -350,28 +350,43 @@ class _Alloc:
         return self.n
 
 
-def res_map(frames: list[Snapshot], frame: Frame) -> dict[str, int]:
-    """One path grid per object for a whole scene, from its largest extent, so every shape of that object
-    that Morph may pair (keyframes, shims, a flipbook's closing states) shares a coordinate grid at ~1/16 px.
-    PowerPoint morphs a path point by point only between shapes on the same grid; otherwise it stretches a
-    picture of the old shape into the new one, which looks like a blurry zoom."""
-    ext: dict[str, float] = {}
+def res_map(frames: list[Snapshot], frame: Frame) -> dict[str, tuple[int, tuple[float, float, float, float]]]:
+    """One box and one path grid per object for the whole scene: the box holds everywhere the object goes,
+    the grid is ~1/16 px of that box. Every shape of the object that Morph may pair (keyframes, shims, a
+    flipbook's closing states) then has the same position, size and grid, and only the points of its path
+    move. PowerPoint morphs a freeform point by point that way; when the box changes it stretches a picture
+    of the old shape into the new box instead, and a line whose box is flat in one direction (a grid line
+    turning under a shear) is smeared into a wide, blurry band."""
+    lo: dict[str, np.ndarray] = {}
+    hi: dict[str, np.ndarray] = {}
     for f in frames:
         for it in f.items:
+            if not len(it.subpaths):
+                continue
             allp = frame.to_emu(np.vstack(it.subpaths))
-            e = float(np.max(allp.max(axis=0) - allp.min(axis=0))) / frame.slide_w * 1920.0
-            ext[it.name] = max(ext.get(it.name, 0.0), e)
-    return {k: res_for_extent(v) for k, v in ext.items()}
+            a, b = allp.min(axis=0), allp.max(axis=0)
+            lo[it.name] = np.minimum(lo[it.name], a) if it.name in lo else a
+            hi[it.name] = np.maximum(hi[it.name], b) if it.name in hi else b
+    out = {}
+    for k in lo:
+        ext = float(np.max(hi[k] - lo[k])) / frame.slide_w * 1920.0
+        out[k] = (res_for_extent(ext), (float(lo[k][0]), float(lo[k][1]), float(hi[k][0]), float(hi[k][1])))
+    return out
 
 
-def _static_slide(snap: Snapshot, frame: Frame, morph_names: bool, res: dict[str, int] | None = None) -> SlideSpec:
+def _geo(grid, name):
+    g = (grid or {}).get(name)
+    return {"res": g[0], "box": g[1]} if g else {}
+
+
+def _static_slide(snap: Snapshot, frame: Frame, morph_names: bool, res: dict | None = None) -> SlideSpec:
     alloc = _Alloc()
     xml = []
     for it in snap.items:
         if not _drawn(it):
             continue
         nm = ("!!" if morph_names else "") + it.name
-        s, _ = shape_xml(it, frame, alloc, nm, descr=it.label, res=(res or {}).get(it.name))
+        s, _ = shape_xml(it, frame, alloc, nm, descr=it.label, **_geo(res, it.name))
         xml.append(s)
     return SlideSpec("".join(xml), n_shapes=len(snap.items))
 
@@ -414,9 +429,7 @@ def _phases(frames: list[Snapshot]):
     return ph, keys, by, cost
 
 
-def _flipbook_slide(
-    frames: list[Snapshot], frame: Frame, offstage: bool = False, res: dict[str, int] | None = None
-) -> SlideSpec:
+def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False, res: dict | None = None) -> SlideSpec:
     """Exact-fidelity animation as native shapes.
 
     Each object has up to three parts: its opening state (one shape, visible from the start,
@@ -676,14 +689,16 @@ def _flipbook_slide(
     in_final = {it.name for it in frames[-1].items}
     order = [x for x in order if x not in in_final] + [x for x in order if x in in_final]
 
-    def emit(it, name, descr="", adaptive=False):
+    def emit(it, name, descr="", adaptive=False, own_box=False):
         nonlocal n_shapes
         geo = (
             item_geometry(it, frame, adaptive=adaptive, simplify_px=SIMPLIFY_PX if adaptive else 0.0)
             if adaptive
             else None
         )
-        sx, sid = shape_xml(it, frame, alloc, name, descr=descr, geometry=geo, res=(res or {}).get(it.name))
+        sx, sid = shape_xml(
+            it, frame, alloc, name, descr=descr, geometry=geo, **({} if geo or own_box else _geo(res, it.name))
+        )
         n_shapes += 1
         return sx, sid, geo
 
@@ -814,7 +829,9 @@ def _flipbook_slide(
         if nv is None or not _drawn(nv["item"]):
             continue
         it = nv["item"]
-        sx, sid, _ = emit(it, f"!!{nm}" if nv["kind"] == "fadein" else f"{nm}@fade", it.label)
+        # a zoom scales about the shape's own centre, so it keeps its own box
+        own = nv["scale"] != 1.0
+        sx, sid, _ = emit(it, f"!!{nm}" if nv["kind"] == "fadein" else f"{nm}@fade", it.label, own_box=own)
         xml.append(sx)
         events.append((sid, nv["t"], nv["kind"], nv))
     for nm in order:

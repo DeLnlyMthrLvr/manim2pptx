@@ -62,25 +62,30 @@ def test_compile_validate_metadata(mod, scene, tmp_path):
 
 
 def morph_grid_changes(path) -> list[str]:
-    """Shapes that a Morph pairs (same name on both slides) but whose path grids differ: PowerPoint then
-    stretches a picture of the old shape instead of morphing its points (a blurry zoom)."""
+    """Shapes that a Morph pairs (same name on both slides) but whose box or path grid differ. PowerPoint
+    morphs a freeform point by point only when both stay the same; otherwise it stretches a picture of the
+    old shape into the new box, which smears a flat box (a grid line turning) into a wide, blurry band."""
     import re
     import zipfile
 
     z = zipfile.ZipFile(path)
     n = len([f for f in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", f)])
 
-    def grids(i):
+    def geometry(i):
         x = z.read(f"ppt/slides/slide{i}.xml").decode()
-        sps = re.findall(r"<p:sp>.*?</p:sp>", x, re.S)
-        found = ((re.search(r'name="([^"]+)"', sp), re.search(r'<a:path w="(\d+)"', sp)) for sp in sps)
-        return {m.group(1): g.group(1) for m, g in found if g}, "p159:morph" in x
+        out = {}
+        for sp in re.findall(r"<p:sp>.*?</p:sp>", x, re.S):
+            g = re.search(r'<a:path w="(\d+)"', sp)
+            if g:
+                box = re.search(r'<a:off x="(-?\d+)" y="(-?\d+)"/><a:ext cx="(\d+)" cy="(\d+)"', sp).groups()
+                out[re.search(r'name="([^"]+)"', sp).group(1)] = (g.group(1), box)
+        return out, "p159:morph" in x
 
     bad = []
     for i in range(2, n + 1):
-        after, morph = grids(i)
+        after, morph = geometry(i)
         if morph:
-            before, _ = grids(i - 1)
+            before, _ = geometry(i - 1)
             bad += [
                 f"slide {i}: {nm} {before[nm]} -> {after[nm]}"
                 for nm in before.keys() & after.keys()

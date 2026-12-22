@@ -690,8 +690,8 @@ def test_restart_waits_for_powerpoint_then_refreshes_the_ribbon(tmp_path, monkey
 
 
 def test_determinant_morphs_point_by_point(tmp_path):
-    # the square, the arrows and the grid used to change path grid between the slides Morph pairs, so
-    # PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
+    # the square, the arrows and the grid used to change box (and path grid) between the slides Morph pairs,
+    # so PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
     import base64
 
     from test_pipeline import morph_grid_changes
