@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -99,6 +100,13 @@ def presets_module():
 
 LIB_DIR = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx")) / "lib"  # shared helper modules
 _job_paths: list[str] = []  # folders put on sys.path for the job in progress
+_job_temp: list[Path] = []  # temporary folders of the job in progress, deleted after it
+_job_env: dict[str, str | None] = {}  # environment variables the job changed, with their old values
+
+# TeX's own file-access rules, for presets: their LaTeX comes from form values, possibly from a presentation
+# someone else made, so it may not read or write files outside its working folder or run programs.
+# (Pattern filters on the text can be got round; these can't.) Code animations are full Python anyway.
+TEX_PARANOID = {"openin_any": "p", "openout_any": "p", "shell_escape": "f"}
 
 
 def _fresh_imports(folders: list[Path], names) -> None:
@@ -129,6 +137,7 @@ def _load_code(source: str, scene: str | None, deps: dict | None = None, files: 
     from manim import Scene
 
     d = Path(tempfile.mkdtemp(prefix="m2p_code_"))
+    _job_temp.append(d)
     for dep, text in (deps or {}).items():
         if re.fullmatch(r"[A-Za-z_]\w*", dep):
             (d / f"{dep}.py").write_text(str(text), encoding="utf-8")
@@ -184,12 +193,27 @@ def run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
 
 
 def cleanup() -> None:
-    """Leave nothing behind for the next job in this process: no folders on sys.path, no helper modules."""
+    """Leave nothing behind: no folders on sys.path, no helper modules, no temporary files, no changed
+    environment (each job's code, helpers and data files used to stay in the temp folder for good)."""
     _fresh_imports([Path(p) for p in _job_paths], ())
     while _job_paths:
         p = _job_paths.pop()
         if p in sys.path:
             sys.path.remove(p)
+    while _job_temp:
+        shutil.rmtree(_job_temp.pop(), ignore_errors=True)
+    for k, old in _job_env.items():
+        if old is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = old
+    _job_env.clear()
+
+
+def _set_env(values: dict) -> None:
+    for k, v in values.items():
+        _job_env.setdefault(k, os.environ.get(k))
+        os.environ[k] = v
 
 
 def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
@@ -210,6 +234,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     if not (1_000_000 <= sw <= 51_206_400 and 1_000_000 <= sh <= 51_206_400):
         raise JobError("slide size out of range")
     work = Path(tempfile.mkdtemp(prefix="m2p_job_"))
+    _job_temp.append(work)
     _configure(sw / sh, work)
     theme = dict(spec.get("theme") or {})
     values = dict(spec.get("values") or {})
@@ -218,6 +243,12 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     fps_given = opts.get("fps")
 
     progress("preparing", 0.02)
+    if spec.get("kind", "preset") == "preset" or spec.get("tex_strict"):  # a preset, or its code from Live code
+        from manim import config
+
+        tex_dir = Path(config.get_dir("tex_dir")).resolve()
+        tex_dir.mkdir(parents=True, exist_ok=True)
+        _set_env({**TEX_PARANOID, "TEXMFOUTPUT": str(tex_dir)})  # absolute paths: only Manim's own folder
     if spec.get("kind", "preset") == "preset":
         pm = presets_module()
         cls = pm.REGISTRY.get(spec.get("preset", ""))
@@ -280,7 +311,10 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         raise _recording_error(e, spec.get("kind", "preset")) from e
     t_rec = time.time()
     out: dict = {"values": {k: v for k, v in values.items() if not k.startswith("_")}, "warnings": list(ir.warnings)}
-    out["lines"] = [p.line for p in ir.plays]  # play index -> line of code that called it (Live code, old slides)
+    out["lines"] = [p.line for p in ir.plays]
+    out["deps"] = dict(
+        ir.deps
+    )  # helper modules stored with the slides (so the helper can trust what it stored)  # play index -> line of code that called it (Live code, old slides)
 
     if preview in ("still", "animation"):
         from . import preview as pv
@@ -363,7 +397,10 @@ def cache_key(spec: dict) -> str:
     """Same inputs -> same output: preset/code, values, theme, slide size, options, engine version."""
     import manim2pptx
 
-    fields = {k: spec.get(k) for k in ("kind", "preset", "source", "scene", "values", "theme", "options", "deps")}
+    fields = {
+        k: spec.get(k)
+        for k in ("kind", "preset", "source", "scene", "values", "theme", "options", "deps", "tex_strict")
+    }
     fields["files"] = hashlib.sha256(json.dumps(spec.get("files") or {}, sort_keys=True).encode()).hexdigest()
     if spec.get("kind") == "code":  # helper files in the library count too: editing one must not hit the cache
         from manim2pptx.deps import local_dependencies

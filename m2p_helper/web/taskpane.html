@@ -3,10 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="m2p-token" content="%%M2P_TOKEN%%">
   <title>Manim for PowerPoint</title>
   <link rel="stylesheet" href="app.css">
-  <script>window.M2P_COMMANDS = %%M2P_COMMANDS%%;</script>
+  <script type="application/json" id="m2p-commands">%%M2P_COMMANDS%%</script>
   <!-- Office.js; outside Office (the browser studio) it loads harmlessly and reports no host -->
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
 </head>
@@ -103,7 +102,7 @@
         <div id="editing" class="hint hidden"></div>
         <div class="cols">
           <div class="form-col">
-            <form id="form" autocomplete="off" onsubmit="return false"></form>
+            <form id="form" autocomplete="off"></form>
             <details class="group" id="look-group" open>
               <summary>Slides</summary>
               <div class="fields">
@@ -196,19 +195,15 @@
         <select id="set-preview"><option value="still">Final frame while editing (fast)</option><option value="off">Only when I press Play</option></select></div>
       <h3>Helper</h3>
       <p class="hint" id="set-helper"></p>
-      <details class="group"><summary>Advanced</summary><div class="fields">
-        <div class="field"><label for="set-url">Helper address</label><input id="set-url" type="text" placeholder="same as this page">
-          <div class="help">Only needed when the add-in's pages are hosted elsewhere.</div></div>
-        <div class="field"><label for="set-token">Token</label><input id="set-token" type="text" placeholder="written into the page by the helper">
-          <div class="help">From the file ~/.manim2pptx/token</div></div>
-        <button class="btn small" id="set-save">Save</button>
-      </div></details>
       <h3>About</h3>
       <p class="hint">manim2pptx %%M2P_VERSION%%. Animations become native PowerPoint shapes, Morph transitions and
         timed effects: no videos. Your own presets live in <code id="set-userdir">~/.manim2pptx/presets</code>.</p>
     </section>
   </main>
 
+  <div id="ask" class="ask hidden" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+    <div class="ask-box"><h3 id="ask-title"></h3><div id="ask-body"></div><div class="ask-buttons" id="ask-buttons"></div></div>
+  </div>
   <script src="vendor/codemirror.js"></script>
   <script src="api.js"></script>
   <script src="ppt.js"></script>

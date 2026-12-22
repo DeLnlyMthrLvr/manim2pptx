@@ -52,11 +52,14 @@ def _worker_main(conn, user_dir: str):
         m2p_presets.load_user_presets(Path(user_dir))
     except Exception:  # noqa: BLE001
         pass
-    conn.send(("ready", None, None))
+    try:
+        conn.send(("ready", None, None))
+    except OSError:
+        return
     while True:
         try:
             msg = conn.recv()
-        except EOFError:
+        except (EOFError, OSError):  # the helper stopped (closed or reset): nothing more to do
             return
         if msg is None:
             return
@@ -67,24 +70,17 @@ def _worker_main(conn, user_dir: str):
                 conn.send(("progress", _id, {"stage": stage, "progress": frac}))
 
         try:
-            res = engine.run(spec, progress)
-            conn.send(("done", job_id, res))
+            reply = ("done", job_id, engine.run(spec, progress))
         except engine.JobError as e:
-            conn.send(
-                (
-                    "error",
-                    job_id,
-                    {"message": str(e), "field": e.field, "detail": e.detail, "errors": getattr(e, "errors", None)},
-                )
-            )
+            info = {"message": str(e), "field": e.field, "detail": e.detail, "errors": getattr(e, "errors", None)}
+            reply = ("error", job_id, info)
         except Exception as e:  # noqa: BLE001
-            conn.send(
-                (
-                    "error",
-                    job_id,
-                    {"message": f"internal error: {type(e).__name__}: {e}", "detail": traceback.format_exc(limit=8)},
-                )
-            )
+            info = {"message": f"internal error: {type(e).__name__}: {e}", "detail": traceback.format_exc(limit=8)}
+            reply = ("error", job_id, info)
+        try:
+            conn.send(reply)
+        except OSError:  # the helper stopped while this job ran
+            return
 
 
 class _Worker:
@@ -101,6 +97,8 @@ class _Worker:
     def kill(self):
         with contextlib.suppress(Exception):
             self.proc.kill()
+        with contextlib.suppress(Exception):
+            self.proc.join(timeout=2)  # reaped, not left as a zombie
         with contextlib.suppress(Exception):
             self.conn.close()
 
@@ -142,6 +140,7 @@ class JobManager:
         self.user_dir = user_dir or (Path.home() / ".manim2pptx" / "presets")
         self.cache_dir = cache_dir or (Path.home() / ".manim2pptx" / "cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.on_done = None  # called with each finished job (outside the lock)
         _trim(self.cache_dir / "tex", "*.svg", TEX_CACHE_MB)  # compiled LaTeX kept between jobs (engine.py)
         self.n = max(1, workers)
         self.lock = threading.RLock()
@@ -219,7 +218,14 @@ class JobManager:
                     w.served = RECYCLE
 
     def shutdown(self):
-        self._stop = True
+        """Stop for good: no job runs and no worker is started again (the dispatch loop used to replace the
+        workers this kills, leaving orphan processes behind)."""
+        with self.lock:
+            self._stop = True
+            for w in self.workers:
+                w.kill()
+        if self.thread is not threading.current_thread():
+            self.thread.join(timeout=5)
         for w in self.workers:
             w.kill()
 
@@ -270,6 +276,9 @@ class JobManager:
 
     def _replace(self, w: _Worker, why: str):
         with self.lock:
+            if self._stop:  # shutting down: a worker that stops is not replaced
+                w.kill()
+                return
             if w.job and w.job in self.jobs:
                 j = self.jobs[w.job]
                 if j.state == "running":
@@ -306,6 +315,9 @@ class JobManager:
                 self._replace(w, "")
         if store:  # writing to disk can take a moment: not while holding the lock that every poll needs
             self._cache_put(job.key, payload)
+            if self.on_done:
+                with contextlib.suppress(Exception):
+                    self.on_done(job)
 
     # ------------------------------------------------------------------ cache
     def _cache_get(self, key: str) -> dict | None:

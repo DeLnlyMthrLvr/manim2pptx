@@ -1,11 +1,26 @@
 # manim2pptx
 
-3Blue1Brown-style [Manim](https://www.manim.community) animations as **native, editable PowerPoint
-slides**: vector shapes animated with PowerPoint's own Morph transitions and effects. No embedded videos,
-so nothing fails to play mid-talk, and decks stay small. Each animation keeps its settings and code inside
-the .pptx, so you can change it later and rebuild its slides in place.
+![Four presets as their PowerPoint slides play: a linear map shearing a grid, a Riemann sum refining under a curve, a Fourier series closing in on a square wave, and gradient descent walking down a loss surface](docs/images/slides.gif)
 
-![The add-in in a browser (studio mode): a preset's form on the left, a live preview on the right](docs/images/studio.jpg)
+3Blue1Brown-style [Manim](https://www.manim.community) animations, built inside PowerPoint as **native
+slides**. Pick a preset or write a scene, and the add-in turns every frame into real PowerPoint shapes,
+animated with PowerPoint's own Morph transitions and timed effects.
+
+**Not a video.** Animations usually reach a talk as rendered clips, which stutter, fail to play on the
+lecture-hall computer, can't be touched afterwards and make decks heavy. Here the slides hold vector shapes
+and transitions: they play like any other slides, stay sharp on any projector, keep decks small, and every
+shape is still a shape you can select, annotate or restyle (a rebuild redraws them).
+
+**Not a separate presentation.** The animations live in the same .pptx as the rest of your slides, with your
+theme's colours and fonts, so you present, share and edit one ordinary PowerPoint file. Colleagues need
+nothing installed to open or present it.
+
+**Still editable later.** Each animation carries its settings and its code inside the .pptx. Select one of
+its slides months later, change a value in a form, or edit the few lines of code behind that slide (in the
+side panel or in VS Code), and only those slides are rebuilt, in place.
+
+**Usable without writing code.** 36 ready-made animations with forms and a live preview cover functions,
+calculus, linear algebra, statistics, signals, 3D and machine learning. Your own Manim scenes work too.
 
 ## Install
 
@@ -48,12 +63,20 @@ preview updates, and insert. **Gallery** shows them all. **From code** takes any
 animation there instead, with autocomplete and Claude; each save updates the slides, and the code comes
 back to the panel when you close the file.
 
+**Code from other people's presentations.** A code animation keeps its Python in the slides, so before
+running code that came with a presentation (to update or re-render it), the panel asks you. Presets never
+need asking. More in [SECURITY.md](SECURITY.md).
+
 **Change what you inserted.** **Edit selected** reopens a preset's form; **Re-render** rebuilds an
 animation (after a theme change, say); **Animations in deck** lists them all; **Remove metadata** strips
 the stored settings before sharing a deck outside your team.
 
 **Look and clicks.** *Match presentation* takes your deck's colours, fonts and slide size; *Dark
 (3Blue1Brown)*, *Light* and *Chalkboard* are fixed looks. Animations advance one click per step by default.
+
+**Without PowerPoint open.** `m2p open` shows the same interface in a browser and downloads .pptx files.
+
+![The add-in in a browser (studio mode): a preset's form on the left, a live preview on the right](docs/images/studio.jpg)
 
 ## Presets
 
@@ -100,6 +123,7 @@ m2p uninstall   # undo everything setup did
 - [Reference](docs/reference.md): writing presets, the command-line compiler, how it works, the helper
   and its security, what setup and update do, limitations.
 - [Development](docs/development.md): tests, tools, code layout, versioning.
+- [Security](SECURITY.md): how the helper and the add-in keep your computer safe, and how to report a problem.
 - [Changelog](CHANGELOG.md).
 
 GNU General Public License v3.0; see [LICENSE](LICENSE). Manim is © the Manim Community developers, MIT

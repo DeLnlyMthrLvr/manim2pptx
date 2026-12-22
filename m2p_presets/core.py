@@ -144,8 +144,15 @@ def compile_expr(src: str, variables: tuple[str, ...]):
             raise ValueError(f"unknown name '{node.id}' (variables: {allowed})")
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
             raise ValueError(f"'{src}': only maths functions can be called")
-        if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and (
+            isinstance(node.value, bool) or not isinstance(node.value, (int, float))
+        ):
             raise ValueError(f"'{src}': only numbers are allowed as constants")
+    for node in ast.walk(tree):  # floats, not Python's exact integers: 9^9^9 overflows at once, not after hours
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+            node.value = float(node.value)
+    if len(s) > 500:
+        raise ValueError(f"'{src[:40]}…': too long for an expression")
     code = compile(tree, "<expr>", "eval")
 
     def fn(*vals):
@@ -497,9 +504,7 @@ class Preset(Scene):
             y_axis_config={"decimal_number_config": {"color": self.theme.muted, "num_decimal_places": _dp(y_range)}},
         )
         ax.move_to([(x0 + x1) / 2, (y0 + y1) / 2 - 0.1, 0])
-        if grid:
-            from manim import NumberPlane  # noqa: F401  (grid lines drawn by hand: lighter than a plane)
-
+        if grid:  # grid lines drawn by hand: lighter than a NumberPlane
             lines = VGroup()
             from manim import Line
 

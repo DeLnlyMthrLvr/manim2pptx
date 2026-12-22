@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages (Cairo, Pango, LaTeX)
+        run: |
+          # what Manim's default LaTeX template and the presets use (standalone, babel, amsmath, amssymb)
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 libcairo2-dev libpango1.0-dev \
+            pkg-config texlive-latex-extra texlive-fonts-recommended texlive-lang-english dvisvgm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check . && ruff format --check .
+
+      - name: Python tests
+        run: python -m pytest -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Side panel and VS Code extension tests
+        working-directory: tests/js
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          npm ci
+          node test_vscode_ext.cjs
+          node test_addin.mjs

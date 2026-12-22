@@ -15,6 +15,36 @@ const el = (tag, attrs = {}, ...kids) => {
   kids.flat().forEach((k) => k != null && e.append(k));
   return e;
 };
+/** Ask in the panel: resolves to the chosen button's value, or null (Escape, or a click outside).
+ *  `body`: text or nodes. buttons: [{label, value, kind: "primary" | "danger"}]. */
+function ask(title, body, buttons) {
+  const box = $("#ask");
+  $("#ask-title").textContent = title;
+  const b = $("#ask-body");
+  b.replaceChildren(...[body].flat().map((x) => (typeof x === "string" ? el("p", { text: x }) : x)));
+  return new Promise((resolve) => {
+    const done = (v) => { box.classList.add("hidden"); document.removeEventListener("keydown", key); resolve(v); };
+    const key = (e) => { if (e.key === "Escape") done(null); };
+    $("#ask-buttons").replaceChildren(...buttons.map((x) =>
+      el("button", { class: `btn small ${x.kind || ""}`, text: x.label, onclick: () => done(x.value) })));
+    box.onclick = (e) => { if (e.target === box) done(null); };
+    document.addEventListener("keydown", key);
+    box.classList.remove("hidden");
+    const first = $("#ask-buttons .primary") || $("#ask-buttons button");
+    if (first) first.focus();
+  });
+}
+/** Ask for a line of text in the panel; null if cancelled. */
+async function askText(title, text, value = "") {
+  const input = el("input", { type: "text", value, class: "ask-input", "aria-label": title });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") $("#ask-buttons .primary").click(); });
+  setTimeout(() => { input.focus(); input.select(); }, 0);
+  const ok = await ask(title, [text, input], [{ label: "Cancel", value: false }, { label: "Save", value: true, kind: "primary" }]);
+  return ok ? input.value.trim() : null;
+}
+const yes = async (title, text, label = "OK", kind = "primary") =>
+  (await ask(title, text, [{ label: "Cancel", value: false }, { label, value: true, kind }])) === true;
+
 const store = {
   get(k, d) { try { const v = localStorage.getItem("m2p." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("m2p." + k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
@@ -40,7 +70,10 @@ const App = {
         mode: "step", edits: new Map(), allText: null, region: null, link: null, base: "", map: null },
 
   // ------------------------------------------------------------------ start-up
+  trustedUids: new Set(), // animations whose stored code you agreed to run, this session
+
   async init() {
+    $("#form").addEventListener("submit", (e) => e.preventDefault()); // Enter in a field must not submit
     this.studio = new URLSearchParams(location.search).has("studio");
     this.words = [];
     const words = () => this.words, submit = () => this.submit();
@@ -129,7 +162,7 @@ const App = {
         this.renderGallery();
         this.renderTemplates();
         const errs = Object.entries(this.catalog.user_errors || {});
-        if (errs.length) this.notice(`Some of your presets did not load: ${errs.map(([f, e]) => f + ": " + e).join("; ")}`, "bad");
+        if (errs.length) this.notice(`Some of your presets did not load: ${esc(errs.map(([f, e]) => f + ": " + e).join("; "))}`, "bad");
       }
       st.className = h.ready ? "ok" : "busy"; // "ready" only once the catalog is in
       $("#status-text").textContent = h.ready ? "ready" : "starting…";
@@ -138,7 +171,8 @@ const App = {
     } catch (e) {
       st.className = "bad";
       $("#status-text").textContent = "offline";
-      this.notice(e.status === 401 ? "The helper refused the request (token). Reload the add-in from the helper's address." :
+      this.notice(e.status === 401 ? "The add-in was opened without its key, or with an old one. Quit PowerPoint completely and " +
+        "open it again (the helper refreshes the Manim tab while it is closed); in a browser, use <code>m2p open</code>." :
         "The Manim helper is not running. Start it from a terminal with <code>m2p start</code>, then press Retry.", "bad", "offline",
         el("button", { class: "btn small", text: "Retry", onclick: () => this.connect() }));
       setTimeout(() => this.connect(), 5000);
@@ -208,7 +242,7 @@ const App = {
   async openPreset(id, values = null, editing = null) {
     if (!this.catalog) await this.waitCatalog(); // a ribbon click can arrive before the catalog does
     const p = this.byId[id];
-    if (!p) { this.notice(`Unknown animation '${id}'. Is it one of your presets that failed to load?`, "bad"); return; }
+    if (!p) { this.notice(`Unknown animation '${esc(id)}'. Is it one of your presets that failed to load?`, "bad"); return; }
     this.preset = p;
     this.editing = editing;
     const remembered = store.get("values." + id, {});
@@ -487,10 +521,11 @@ const App = {
     });
     $("#code-load").onclick = async () => {
       const id = $("#code-template").value;
-      if (ed.value.trim() && ed.value !== BLANK_SCENE && !confirm("Replace the code in the editor?")) return;
+      if (ed.value.trim() && ed.value !== BLANK_SCENE && !(await yes("Replace the code?", "The code in the editor is replaced by this template.", "Replace"))) return;
       this.ed.code.load(id ? (await API.source(id)).source : BLANK_SCENE);
       this.codeDeps = {};
       this.codeFiles = {};
+      this.setCodeOrigin(null); // a template: this program's own code
       store.set("code", ed.value);
     };
     const run = (mode) => this.codeJob(mode);
@@ -509,15 +544,27 @@ const App = {
       s.append(og);
     });
   },
+  /** Where the Code view's code came from: null (you wrote it, or a template) or an animation of the
+   *  presentation, whose code runs only once you agree. Kept with the code, which survives a reload. */
+  setCodeOrigin(origin) {
+    this.codeOrigin = origin;
+    store.set("codeOrigin", origin);
+  },
+  async codeAllowed() {
+    const o = this.codeOrigin !== undefined ? this.codeOrigin : store.get("codeOrigin", null);
+    if (!o) return true;
+    return this.allowCode(o.sc, o.st || { source: $("#code-editor").value, deps: this.codeDeps || {} });
+  },
   codeSpec(extra) {
     const opts = { pacing: "click", ...extra };
     if (this.slide) { opts.slide_w = this.slide.w; opts.slide_h = this.slide.h; }
-    return { kind: "code", source: $("#code-editor").value, scene: $("#code-scene").value.trim() || null,
+    return { kind: "code", source: $("#code-editor").value, scene: $("#code-scene").value.trim() || null, trust: true,
              values: {}, theme: this.themeFor(), options: opts, deps: this.codeDeps || {}, files: this.codeFiles || {} };
   },
   async codeJob(mode) {
     const err = $("#code-error");
     err.classList.add("hidden");
+    if (!(await this.codeAllowed())) return;
     $("#code-busy").classList.remove("hidden");
     try {
       const job = await API.run({ ...this.codeSpec({ preview: mode, compile: false }), group: `${PANEL}:code-preview` });
@@ -530,10 +577,12 @@ const App = {
   },
   async codeInsert() {
     $("#code-error").classList.add("hidden");
+    if (!(await this.codeAllowed())) return;
     await this.compileAndPlace(this.codeSpec({ preview: "none" }), null, $("#code-progress"), $("#code-insert"), "scene");
   },
   async savePreset() {
-    const name = prompt("Save as preset. File name (letters, digits, _):", "my_preset");
+    if (!(await this.codeAllowed())) return; // saving loads it: the helper runs the file
+    const name = await askText("Save as preset", "File name: letters, digits and _.", "my_preset");
     if (!name) return;
     try {
       const r = await API.savePreset(name, $("#code-editor").value);
@@ -660,7 +709,7 @@ const App = {
       text: `${s.values.title || s.name} (${s.first === s.last ? s.first : s.first + "–" + s.last})`,
       onclick: async () => {
         if (s.uid === this.sv.uid) return;
-        if (this.isDirty() && !confirm("Discard your edits to this animation's code?")) return;
+        if (this.isDirty() && !(await yes("Discard your edits?", "Your edits to this animation's code are not on the slides yet.", "Discard", "danger"))) return;
         this.renderSlidePick(scenes, s);
         await this.loadSlideScene(s);
         this.setSlideWhere(s);
@@ -683,6 +732,7 @@ const App = {
     $("#slide-name").textContent = sc.values.title || sc.name;
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
     this.sv.original = this.sv.base = "";
+    this.sv.stored = { source: "", deps: {} };
     this.sv.map = null;
     this.sv.deps = {};
     this.sv.files = {};
@@ -696,6 +746,7 @@ const App = {
         this.sv.sceneName = r.scene;
       } else {
         const st = await stored(sc);
+        this.sv.stored = st; // as it came with the presentation: what trust is checked against
         this.sv.original = st.source;
         this.sv.deps = st.deps;
         this.sv.files = st.files;
@@ -714,7 +765,52 @@ const App = {
   },
   /** Slides made before per-slide code carry no line numbers: run the code once, quickly, to learn which line
    *  made each step, and store them on the slides so this happens only once. */
+  // ------------------------------------------------------------------ code from the presentation
+  // A code animation's Python is stored in the slides, so a presentation from someone else carries code that
+  // would run on this computer. The helper refuses such code until you agree (it remembers code you wrote or
+  // allowed), and these ask you first. Presets are this program's own code: no question.
+
+  /** Has this animation's stored code been allowed to run here? Asks nothing. */
+  async codeTrusted(sc, st) {
+    if (!sc || sc.kind === "preset" || this.trustedUids.has(sc.uid)) return true;
+    try {
+      if ((await API.trusted(st.source, st.deps)).trusted) { this.trustedUids.add(sc.uid); return true; }
+    } catch (e) { /* the helper will refuse if it must */ }
+    return false;
+  },
+  /** Before running an animation's stored code: allowed already, or ask. True to go ahead. */
+  async allowCode(sc, st) {
+    if (await this.codeTrusted(sc, st)) return true;
+    const name = (sc.values && sc.values.title) || sc.name;
+    const choice = await ask("Run code from this presentation?", [
+      `"${name}" (slides ${sc.first}–${sc.last}) is made from Python code that came with this presentation. ` +
+      "Updating it runs that code on your computer, with your permissions: it could read, change or send your files.",
+      "Run it only if you made this presentation or trust whoever did. You can read the code in Live code first.",
+    ], [
+      { label: "Cancel", value: null },
+      { label: "Run all code in this presentation", value: "all" },
+      { label: "Run it", value: "one", kind: "primary" },
+    ]);
+    if (choice === "one") this.trustedUids.add(sc.uid);
+    if (choice === "all") (await PPT.scenes()).forEach((x) => this.trustedUids.add(x.uid));
+    return !!choice;
+  },
+  /** Fields for a job from the animation in Live code: allowed to run (and, for a preset's generated code,
+   *  LaTeX kept from reading files, as for presets themselves); null if you declined. */
+  async slideTrust(askFirst = true) {
+    const sc = this.sv.scene;
+    if (sc.kind === "preset") return { trust: true, tex_strict: true };
+    const ok = askFirst ? await this.allowCode(sc, this.sv.stored) : await this.codeTrusted(sc, this.sv.stored);
+    return ok ? { trust: true } : null;
+  },
+
   async findLines(sc) {
+    const allowed = await this.slideTrust(false); // never asks: this runs on its own, just from opening a slide
+    if (!allowed) {
+      $("#slide-step").textContent = "Made before per-slide code: this is the whole animation. Its code came with the " +
+        "presentation, so it is not run on its own; once you update it, each slide shows its own code.";
+      return;
+    }
     $("#slide-step").textContent = "Finding the code behind each slide…";
     try {
       const spec = sc.kind === "preset"
@@ -722,6 +818,7 @@ const App = {
         : this.slideSpec({});
       spec.options = { ...spec.options, preview: "none", compile: false, fps: 2 };
       spec.source = sc.kind === "preset" ? undefined : this.sv.original; // the slides' code, not unsaved edits
+      if (sc.kind !== "preset") Object.assign(spec, { deps: this.sv.stored.deps, trust: true });
       const job = await API.run(spec);
       const lines = job.result.lines || [];
       const entries = sc.slides.filter((x) => x.play >= 0 && lines[x.play]).map((x) => ({ id: x.id, key: "M2P_LINE", value: lines[x.play] }));
@@ -799,12 +896,14 @@ const App = {
   },
   async previewSlide() {
     if (!this.sv.scene) return;
+    const allowed = await this.slideTrust();
+    if (!allowed) return;
     const err = $("#slide-error");
     err.classList.add("hidden");
     $("#slide-stage").classList.remove("hidden");
     $("#slide-busy").classList.remove("hidden");
     try {
-      const job = await API.run({ ...this.slideSpec({ preview: "still", compile: false }), group: `${PANEL}:slide-preview` });
+      const job = await API.run({ ...this.slideSpec({ preview: "still", compile: false }), ...allowed, group: `${PANEL}:slide-preview` });
       $("#slide-img").src = job.result.still;
     } catch (e) {
       err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
@@ -817,11 +916,13 @@ const App = {
     if (!sc || this.busy || !this.isDirty()) return;
     const err = $("#slide-error"), bar = $("#slide-progress"), fill = bar.firstElementChild, btn = $("#slide-update");
     err.classList.add("hidden");
+    const allowed = await this.slideTrust();
+    if (!allowed || this.busy) return;
     this.busy = true;
     btn.disabled = true;
     bar.classList.remove("hidden");
     try {
-      const job = await API.run(this.slideSpec({ preview: "none" }),
+      const job = await API.run({ ...this.slideSpec({ preview: "none" }), ...allowed },
         (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = stageText(j.stage); });
       btn.textContent = "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
@@ -956,7 +1057,7 @@ const App = {
     $("#deck-refresh").onclick = () => this.refreshDeck();
     $("#deck-update-all").onclick = () => this.updateAll();
     $("#deck-strip").onclick = async () => {
-      if (!confirm("Remove the data that makes these animations editable? They keep playing, but Edit and Re-render will no longer find them.")) return;
+      if (!(await yes("Remove metadata?", "The animations keep playing, but Edit, Live code and Re-render will no longer find them.", "Remove", "danger"))) return;
       const n = await PPT.removeMetadata();
       this.notice(`Removed ${n} metadata entries.`, "ok");
       this.refreshDeck();
@@ -987,12 +1088,14 @@ const App = {
           el("button", { class: "btn small", text: "Re-render", disabled: !known, onclick: () => this.rerender([sc]) }),
           el("button", { class: "btn small", text: "Select", onclick: () => PPT.selectSlides(sc.slides.map((s) => s.id)) }),
           el("button", { class: "btn small danger", text: "Delete", onclick: async () => {
-            if (confirm(`Delete slides ${sc.first}–${sc.last}?`)) { await PPT.deleteScene(sc); this.refreshDeck(); } } }))));
+            if (await yes("Delete this animation?", `Slides ${sc.first}–${sc.last} are deleted.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); } } }))));
     });
   },
   async editScene(sc) {
     if (sc.kind === "preset") return this.openPreset(sc.preset, sc.values, sc);
     const st = await stored(sc);
+    this.setCodeOrigin({ sc: { uid: sc.uid, name: sc.name, first: sc.first, last: sc.last, values: { title: (sc.values || {}).title } },
+                         st: { source: st.source, deps: st.deps } });
     this.ed.code.load(st.source);
     this.codeDeps = st.deps;
     this.codeFiles = st.files;
@@ -1003,13 +1106,15 @@ const App = {
   async rerender(list) {
     const bar = $("#deck-progress"), fill = bar.firstElementChild;
     bar.classList.remove("hidden");
-    let done = 0, failed = [];
+    let done = 0, failed = [], skipped = 0;
     for (const sc of list) {
       try {
+        const st = sc.kind === "preset" ? null : await stored(sc);
+        if (st && !(await this.allowCode(sc, st))) { skipped++; done++; continue; }
         const spec = sc.kind === "preset"
           ? { kind: "preset", preset: sc.preset, values: sc.values, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "markers", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } }
-          : { kind: "code", ...(await stored(sc)), scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
+          : { kind: "code", ...st, trust: true, scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "click", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } };
         const job = await API.run(spec, (j) => { fill.style.width = `${Math.round(((done + (j.progress || 0)) / list.length) * 100)}%`; });
         const { pptx_b64 } = await API.pptx(job.id);
@@ -1019,13 +1124,14 @@ const App = {
     }
     fill.style.width = "100%";
     setTimeout(() => { bar.classList.add("hidden"); fill.style.width = "0"; }, 600);
-    this.notice(failed.length ? `Re-rendered ${done - failed.length} of ${done}. Failed: ${esc(failed.join("; "))}` : `Re-rendered ${done} animations.`, failed.length ? "bad" : "ok");
+    const ran = done - failed.length - skipped, skip = skipped ? ` Not run: ${skipped} you chose not to run.` : "";
+    this.notice(failed.length ? `Re-rendered ${ran} of ${done}.${skip} Failed: ${esc(failed.join("; "))}` : `Re-rendered ${ran} of ${done}.${skip}`, failed.length ? "bad" : "ok");
     this.refreshDeck();
   },
   async updateAll() {
     const scenes = await PPT.scenes();
     if (!scenes.length) return this.notice("No animations to re-render.");
-    if (!confirm(`Re-render all ${scenes.length} animations? Ones that follow the presentation's theme pick up its current colours, and all fit the current slide size. Each one's slides are replaced.`)) return;
+    if (!(await yes(`Re-render all ${scenes.length} animations?`, "Ones that follow the presentation's theme pick up its current colours, and all fit the current slide size. Each one's slides are replaced.", "Re-render all"))) return;
     await this.rerender(scenes);
   },
 
@@ -1040,15 +1146,6 @@ const App = {
     };
     $("#set-preview").value = store.get("livePreview", "still");
     $("#set-preview").onchange = (e) => store.set("livePreview", e.target.value);
-    $("#set-url").value = localStorage.getItem("m2p.helper") || "";
-    $("#set-save").onclick = () => {
-      const u = $("#set-url").value.trim();
-      u ? localStorage.setItem("m2p.helper", u) : localStorage.removeItem("m2p.helper");
-      const t = $("#set-token").value.trim();
-      if (t) API.setToken(t);
-      this.catalog = null;
-      this.connect();
-    };
   },
   async matchTheme() {
     if (!this.inPPT) return;
@@ -1067,8 +1164,8 @@ const App = {
     store.set("look", "deck");
     this.updateThemeHelp();
     if (this.preset) { this.renderForm(); this.schedulePreview(0); }
-    this.notice(`Theme read: ${r.theme.background} background, accents ${r.theme.accents.slice(0, 3).join(", ")}…; ` +
-      `slides ${(r.slide.w / 914400).toFixed(2)} × ${(r.slide.h / 914400).toFixed(2)} in.`, "ok");
+    this.notice(`Theme read: ${esc(r.theme.background)} background, accents ${esc(r.theme.accents.slice(0, 3).join(", "))}…; ` +
+      `slides ${(Number(r.slide.w) / 914400).toFixed(2)} × ${(Number(r.slide.h) / 914400).toFixed(2)} in.`, "ok");
   },
 
   // ------------------------------------------------------------------ ribbon commands (shared runtime)
@@ -1079,7 +1176,8 @@ const App = {
       catch (e) { this.notice(esc(e.message), "bad"); }
       finally { if (event && event.completed) event.completed(); }
     };
-    const cmds = window.M2P_COMMANDS || { presets: [], categories: [] };
+    let cmds = { presets: [], categories: [] };
+    try { cmds = JSON.parse($("#m2p-commands").textContent); } catch (e) { /* served without the list: no menu commands */ }
     const assoc = (name, fn) => { try { Office.actions.associate(name, wrap(fn)); } catch (e) { /* duplicate */ } };
     assoc("showGallery", () => { this.cat = "All"; this.renderChips && this.catalog && this.renderChips(); this.show("gallery"); });
     assoc("showCode", () => this.show("code"));

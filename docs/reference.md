@@ -116,8 +116,9 @@ Older decks can be brought up to date with the deck closed in PowerPoint:
 m2p repair deck.pptx --from folder/with/the/helpers     # --no-files: helpers only, pictures stay outside
 ```
 
-It stores helpers and data files (decks before 0.3.1) and each slide's line of code (before 0.3.0). The
-side panel also finds a slide's missing line by itself the first time you open it.
+It stores helpers and data files (decks before 0.3.1) and each slide's line of code (before 0.3.0). It runs
+the deck's code, so it asks first, and remembers the code as allowed. The side panel also finds a slide's
+missing line the first time you open it, for code it is allowed to run.
 
 ## VS Code link
 
@@ -141,11 +142,14 @@ progress per step, can be cancelled, and identical requests come from a cache. C
 between jobs (`~/.manim2pptx/cache/tex`, up to 200 MB). A job stops after 5 minutes without progress
 or an hour in all.
 
-**Security.** It listens on 127.0.0.1 only. Every API call needs a per-installation token, which the
-add-in's pages receive when the helper serves them. Requests with a foreign `Origin` or `Host` header
-are refused (against DNS rebinding), and the pages may only be framed by Office hosts. Preset maths
-is parsed by a whitelist evaluator, never `eval`. The Code view runs your Python on your own machine,
-like any script.
+**Security** (summary; [SECURITY.md](../SECURITY.md) has the whole model). It listens on 127.0.0.1 only and
+refuses a foreign `Origin` or `Host` header (against DNS rebinding). Every API call needs a per-installation
+key, which reaches the add-in in its page address from the manifest, a private file; the pages the helper
+serves never contain it, since anyone on the computer can connect. The pages may only be framed by Office
+hosts and may not run inline script. Code from a presentation runs only once you allow it (the helper
+refuses it otherwise and remembers what you allowed, in `trusted.json`); presets' LaTeX can't read files
+outside its working folder; preset maths is parsed by a whitelist evaluator, never `eval`; presentation XML
+is read with entities off. The Code view runs your own Python on your machine, like any script.
 
 **API** (all under `/api`, token in `X-M2P-Token`):
 
@@ -157,6 +161,7 @@ like any script.
 | `GET /jobs/{id}`, `DELETE /jobs/{id}` | Progress and result, or cancel |
 | `GET /jobs/{id}/pptx` | The finished .pptx |
 | `POST /validate` | Check values without rendering |
+| `POST /trust` | Has this code been allowed to run here? (`POST /jobs` with `"trust": true` allows it) |
 | `POST /theme` | Read theme and slide size from a .pptx |
 | `GET /source/{id}` | A preset as an editable template |
 | `POST /scene-source` | One animation as code: a preset with its values baked in |
@@ -164,8 +169,8 @@ like any script.
 | `GET`, `POST /user-presets` | List or save your presets |
 | `POST /cancel-group` | Cancel superseded previews |
 
-**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`, `live/`,
-`lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
+**Files** in `~/.manim2pptx` (or `$M2P_HOME`, private to you): `token`, `certs/`, `manifest.xml`,
+`trusted.json`, `presets/`, `live/`, `lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
 
 ## What setup does
 

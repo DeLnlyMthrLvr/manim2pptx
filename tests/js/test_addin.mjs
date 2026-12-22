@@ -2,6 +2,7 @@
 //   node test_addin.mjs [--shots DIR]
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
@@ -12,6 +13,7 @@ const BASE = `http://localhost:${PORT}`;
 const SHOTS = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "m2p-ui-"));
 const results = [];
+const KEY = () => fs.readFileSync(path.join(HOME, "token"), "utf8").trim(); // the add-in's key, as the manifest carries it
 const ok = (name, cond, info = "") => { results.push([cond ? "PASS" : "FAIL", name, info]); console.log(cond ? "PASS" : "FAIL", name, info); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,9 +52,20 @@ async function main() {
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("dialog", (d) => d.accept(d.type() === "prompt" ? "test_preset" : undefined));
+    // The panel asks in its own dialog (#ask). Like a person saying yes, answer it with its main button and
+    // "test_preset" for a name, unless a test sets window.__holdAsk to look at the question itself.
+    await page.evaluateOnNewDocument(() => {
+      new MutationObserver(() => {
+        const box = document.querySelector("#ask");
+        if (!box || box.classList.contains("hidden") || window.__holdAsk) return;
+        const input = box.querySelector(".ask-input");
+        if (input) input.value = "test_preset";
+        setTimeout(() => { const b = box.querySelector(".primary, .danger"); if (b && !box.classList.contains("hidden")) b.click(); }, 50);
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+    });
     const shot = async (n) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `ui_${n}.png`), fullPage: false }); };
 
-    await page.goto(`${BASE}/addin/taskpane.html`);
+    await page.goto(`${BASE}/addin/taskpane.html?k=${KEY()}`);
     await page.evaluate((b) => { window.__ppt.deckB64 = b; }, deckB64);
     await page.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
     ok("helper connects", true);
@@ -311,7 +324,7 @@ async function main() {
     ok("Deck view flags animations drawn with an old theme", stale.some((s) => /different theme/.test(s)), stale.join(" | "));
     posted.length = 0;
     await page.click("#deck-update-all");
-    await page.waitForFunction(() => /Re-rendered 2 animations/.test(document.querySelector("#notice").textContent), { timeout: 240000 });
+    await page.waitForFunction(() => /Re-rendered 2 of 2\./.test(document.querySelector("#notice").textContent), { timeout: 240000 });
     ok("Re-render all rebuilds every animation", true);
     const rerSpecs = posted.filter((p) => p.options && p.options.preview === "none");
     ok("re-render sends the deck's theme and 4:3 size", rerSpecs.length === 2 && rerSpecs.every((p) => p.theme.background === "#FFFFFF" && p.options.slide_w === 9144000),
@@ -346,6 +359,46 @@ async function main() {
     ok("code errors name the line", /line 5: NameError/.test(cerr), cerr);
     await shot("09_code");
 
+    // ----- a presentation from someone else: its tags are data, its code runs only when you say so
+    const codeHead = (await tagsOf()).find((s) => s.tags.M2P_SOURCE_GZ_B64 && s.tags.M2P_KIND === "code");
+    const foreign = "from manim import *\nclass Foreign(Scene):\n    def construct(self):\n        self.play(FadeIn(Square()))\n";
+    await page.evaluate((id, b64) => {
+      const s = window.__ppt.slides.find((x) => x.id === id);
+      s.tags.M2P_SOURCE_GZ_B64 = b64; s.tags.M2P_DEPS_GZ_B64 = ""; s.tags.M2P_SCENE = "Foreign"; // code never allowed here
+      App.trustedUids.clear(); App.sv.uid = null;
+    }, codeHead.id, zlib.gzipSync(Buffer.from(foreign)).toString("base64"));
+    await page.evaluate(() => { window.__holdAsk = true; });
+    posted.length = 0;
+    const fScene = await page.evaluate(async (id) => (await PPT.scenes()).find((x) => x.metaId === id), codeHead.id);
+    const pending = page.evaluate((sc) => App.rerender([sc]), fScene);
+    await page.waitForFunction(() => !document.querySelector("#ask").classList.contains("hidden"), { timeout: 30000 });
+    const question = await page.$eval("#ask", (e) => e.textContent);
+    ok("re-rendering code that came with a presentation asks first", /Run code from this presentation/.test(question) && /your permissions/.test(question), question.slice(0, 160));
+    await page.evaluate(() => [...document.querySelectorAll("#ask-buttons button")].find((b) => b.textContent === "Cancel").click());
+    await pending;
+    ok("declining runs nothing", posted.filter((x) => x.kind === "code").length === 0 && /Not run: 1/.test(await page.$eval("#notice", (e) => e.textContent)));
+    // opening its slide in Live code never runs it on its own, not even to find each slide's lines
+    await page.evaluate((uid) => window.__ppt.slides.forEach((s) => { if (s.tags.M2P_SCENE_UID === uid) delete s.tags.M2P_LINE; }), fScene.uid);
+    await page.click('#tabs [data-view="slide"]');
+    await select(fScene.slides[0].id);
+    await page.waitForFunction(() => /not run on its own/.test(document.querySelector("#slide-step").textContent), { timeout: 30000 });
+    ok("opening an older slide of foreign code doesn't run it", posted.filter((x) => x.kind === "code").length === 0);
+    // the helper refuses it too, whatever the page sends
+    const refused = await page.evaluate(async (src) => { try { await API.run({ kind: "code", source: src, options: { preview: "none" } }); return "ran"; } catch (e) { return e.message; } }, foreign);
+    ok("the helper refuses code nobody allowed", /not been allowed to run/.test(refused), refused);
+    await page.evaluate(() => { window.__holdAsk = false; });
+    // text from a presentation is shown as text, never run as HTML
+    await page.evaluate((id) => {
+      const s = window.__ppt.slides.find((x) => x.id === id);
+      s.tags.M2P_KIND = "preset"; s.tags.M2P_PRESET = '<img src=x onerror="window.__xss=1">';
+    }, codeHead.id);
+    const xScene = await page.evaluate(async (id) => (await PPT.scenes()).find((x) => x.metaId === id), codeHead.id);
+    await page.evaluate((sc) => App.editScene(sc), xScene);
+    await page.waitForFunction(() => /Unknown animation/.test(document.querySelector("#notice").textContent), { timeout: 30000 });
+    await new Promise((r) => setTimeout(r, 300));
+    ok("HTML in a presentation's tags is shown as text, not run", await page.evaluate(() => window.__xss === undefined &&
+       document.querySelector("#notice").textContent.includes("<img") && !document.querySelector("#notice img")));
+
     // ----- remove metadata
     await page.click('#tabs [data-view="deck"]');
     await page.click("#deck-strip");
@@ -361,7 +414,7 @@ async function main() {
     studio.on("request", (req) => req.url().startsWith("https://appsforoffice.microsoft.com/") ?
       req.respond({ status: 200, contentType: "text/javascript", body: "/* none */" }) : req.continue());
     studio.on("pageerror", (e) => errors.push("studio: " + e.message));
-    await studio.goto(`${BASE}/studio`);
+    await studio.goto(`${BASE}/addin/taskpane.html?studio=1&k=${KEY()}`);
     await studio.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
     await studio.evaluate(() => App.openPreset("linear_map"));
     await studio.waitForFunction(() => (document.querySelector("#preview-img").getAttribute("src") || "").startsWith("data:image"), { timeout: 150000 });

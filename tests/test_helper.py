@@ -489,6 +489,7 @@ def test_helper_keeps_answering_with_an_idle_connection(tmp_path):
         assert ask() < 3
     finally:
         idle.close()
+        server.Handler.H.jobs.shutdown()
 
 
 def test_vscode_extension_package(tmp_path):

@@ -1,13 +1,15 @@
 """The local helper: serves the add-in's pages and the JSON API on https://localhost:8765.
 
-Security model (the helper runs code, so it must only obey the add-in):
+Security model (the helper runs code, so it must only obey the add-in, and only run code you agreed to):
   * binds 127.0.0.1 only;
   * the Host header must name this server (defeats DNS rebinding);
-  * every /api call needs the per-install token in X-M2P-Token. The token is written into the
-    add-in pages this server serves, which other web sites cannot read (same-origin policy), and a
-    custom header forces a CORS preflight that this server never approves for foreign origins;
+  * every /api call needs the per-install key in X-M2P-Token. The key reaches the add-in in its page
+    address, from the manifest (a private file); the pages this server serves never contain it, since any
+    program or user on this computer can connect. A custom header forces a CORS preflight that this server
+    never approves for foreign origins;
   * an Origin header, when present, must be this server or an origin listed in config.json;
-  * pages may only be framed by Office hosts (Content-Security-Policy frame-ancestors).
+  * pages may only be framed by Office hosts, and may not run inline script (Content-Security-Policy);
+  * code stored in a presentation runs only once you agreed to it (trust.py).
 """
 
 from __future__ import annotations
@@ -33,27 +35,39 @@ from . import __version__
 from .install import describe as install_describe
 from .install import info as install_info
 from .live import LiveFolder, vscode_running
+from .private import private_dir, write_private
 from .sources import preset_source, scene_source
+from .trust import TrustStore
 from .vscode_ext import ensure_in_background as ensure_vscode_extension
 
 ADDIN_DIR = Path(__file__).resolve().parent / "web"
 THUMBS_DIR = Path(__file__).resolve().parent / "thumbs"
 ICONS_DIR = Path(__file__).resolve().parent / "icons"
 CONF = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx"))
-MAX_BODY = 200 * 1024 * 1024
+MAX_BODY = 100 * 1024 * 1024
 FRAME_ANCESTORS = (
     "'self' https://*.officeapps.live.com https://*.office.com https://*.office365.com "
     "https://*.sharepoint.com https://*.microsoft.com https://*.cloud.microsoft https://*.office.net"
 )
+# No inline script or inline event handlers: text from a presentation that slipped into the page as HTML
+# could not run. Office.js comes from Microsoft's hosts (and may use eval); everything else is this server's.
+OFFICE_SCRIPTS = (
+    "https://appsforoffice.microsoft.com https://*.microsoft.com https://*.office.net https://*.officeapps.live.com"
+)
+PAGE_CSP = (
+    f"default-src 'self'; script-src 'self' 'unsafe-eval' {OFFICE_SCRIPTS}; style-src 'self' 'unsafe-inline'; "
+    f"img-src 'self' data: blob:; connect-src 'self' {OFFICE_SCRIPTS}; frame-src 'self' {OFFICE_SCRIPTS}; "
+    f"object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors {FRAME_ANCESTORS}"
+)
 
 
 def token() -> str:
-    CONF.mkdir(parents=True, exist_ok=True)
+    """The add-in's key. It reaches the add-in in the page address from the manifest (also private), never
+    in a page the helper serves, since anyone on this computer can connect to the helper."""
+    private_dir(CONF)
     f = CONF / "token"
     if not f.exists():
-        f.write_text(secrets.token_urlsafe(24))
-        with contextlib.suppress(OSError):
-            os.chmod(f, 0o600)
+        write_private(f, secrets.token_urlsafe(32))
     return f.read_text().strip()
 
 
@@ -80,12 +94,22 @@ class Helper:
         m2p_presets.load_user_presets()
         self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
         self.live = LiveFolder(CONF / "live")
+        self.trust = TrustStore(CONF / "trusted.json")
+        self.jobs.on_done = self._trust_output
+
         self.install = install_info()  # which copy runs, and whether `git pull` reaches it
         self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
             self.config.get("origins", [])
         )
         self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
         self.started = time.time()
+
+    def _trust_output(self, job) -> None:
+        """Code that was allowed to run is stored in its slides with the helper modules it imported, which can
+        differ from those sent: trust it as stored too, so updating it later doesn't ask again."""
+        spec, res = job.spec, job.result or {}
+        if spec.get("kind") == "code" and self.trust.trusted(spec.get("source", ""), spec.get("deps")):
+            self.trust.add(spec["source"], res.get("deps") or {})
 
     def catalog(self) -> dict:
         items = self.presets.catalog()
@@ -139,14 +163,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json(code, {"error": msg, **extra})
 
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("bad Content-Length") from None
+        if not 0 <= n <= MAX_BODY:
             raise ValueError("request too large")
         raw = self.rfile.read(n) if n else b"{}"
         try:
-            return json.loads(raw or b"{}")
+            body = json.loads(raw or b"{}")
         except ValueError:
             raise ValueError("the request body is not valid JSON") from None
+        if not isinstance(body, dict):
+            raise ValueError("the request body must be a JSON object")
+        return body
 
     def _authorized(self) -> bool:
         return secrets.compare_digest(self.headers.get("X-M2P-Token", ""), self.H.token)
@@ -159,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             self._err(403, "origin not allowed")
             return False
         if api and not self._authorized():
-            self._err(401, "missing or wrong token: reload the add-in from the helper")
+            self._err(401, "missing or wrong key: open the add-in from PowerPoint's Manim tab, or with m2p open")
             return False
         return True
 
@@ -201,18 +231,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(ICONS_DIR, p[len("/icons/") :])
         if p.startswith("/addin/"):
             return self._static(ADDIN_DIR, p[len("/addin/") :])
-        if p == "/manifest.xml":
-            from .manifest import build_manifest
-
-            body = build_manifest(f"{self.H.scheme}://localhost:{self.H.port}", self.H.catalog()).encode()
-            self.send_response(200)
-            self._common_headers()
-            self.send_header("Content-Type", "application/xml")
-            self.send_header("Content-Disposition", 'attachment; filename="manim2pptx-manifest.xml"')
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return None
         self._err(404, "not found")
 
     def do_POST(self):
@@ -248,9 +266,9 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if target.suffix == ".html":
             cmds = json.dumps({"presets": sorted(self.H.presets.REGISTRY), "categories": self.H.presets.CATEGORIES})
+            cmds = cmds.replace("<", "\\u003c")  # inside a <script type="application/json"> block
             data = (
                 data.decode("utf-8")
-                .replace("%%M2P_TOKEN%%", self.H.token)
                 .replace("%%M2P_VERSION%%", __version__)
                 .replace("%%M2P_COMMANDS%%", cmds)
                 .encode("utf-8")
@@ -262,9 +280,7 @@ class Handler(BaseHTTPRequestHandler):
         self._common_headers()
         self.send_header("Content-Type", ctype)
         if target.suffix == ".html":
-            self.send_header(
-                "Content-Security-Policy", f"frame-ancestors {FRAME_ANCESTORS}; object-src 'none'; base-uri 'self'"
-            )
+            self.send_header("Content-Security-Policy", PAGE_CSP)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -328,8 +344,20 @@ class Handler(BaseHTTPRequestHandler):
         H = self.H
         if p == "/api/jobs":
             spec = _clean_spec(body)
+            if spec["kind"] == "code":
+                if body.get("trust") is True:  # you wrote it, or agreed to run it: remembered
+                    H.trust.add(spec["source"], spec["deps"])
+                elif not H.trust.trusted(spec["source"], spec["deps"]):
+                    return self._err(
+                        403,
+                        "this code came with the presentation and has not been allowed to run on this computer",
+                        untrusted=True,
+                    )
             job = H.jobs.submit(spec)
             return self._json(202, job.public())
+        if p == "/api/trust":  # has this code been allowed to run here? (asks nothing, runs nothing)
+            deps = body.get("deps") if isinstance(body.get("deps"), dict) else {}
+            return self._json(200, {"trusted": H.trust.trusted(str(body.get("source", "")), deps)})
         if p == "/api/validate":
             cls = H.presets.REGISTRY.get(body.get("preset", ""))
             if cls is None:
@@ -408,8 +436,11 @@ def _clean_spec(body: dict) -> dict:
         "values": body.get("values") or {},
         "theme": body.get("theme") or {},
         "options": body.get("options") or {},
-        "group": body.get("group"),
+        "group": str(body["group"])[:100] if body.get("group") else None,
     }
+    for k in ("values", "theme", "options"):
+        if not isinstance(spec[k], dict):
+            raise ValueError(f"{k} must be an object")
     if kind == "preset":
         spec["preset"] = str(body.get("preset", ""))
     else:
@@ -432,8 +463,16 @@ def _clean_spec(body: dict) -> dict:
         raise ValueError("pacing must be click, auto or markers")
     if spec["options"].get("preview") not in (None, "none", "still", "animation"):
         raise ValueError("preview must be none, still or animation")
+    if spec["options"].get("mode") not in (None, "auto", "morph", "flipbook"):
+        raise ValueError("mode must be auto, morph or flipbook")
+    for k, lo, hi in (("fps", 1, 60), ("preview_width", 64, 2400), ("anim_width", 64, 1600)):
+        v = spec["options"].get(k)
+        if v is not None and not (isinstance(v, (int, float)) and lo <= v <= hi):
+            raise ValueError(f"{k} must be a number from {lo} to {hi}")
     if body.get("no_cache"):
         spec["no_cache"] = True
+    if body.get("tex_strict"):  # a preset's own code, edited: its LaTeX keeps the presets' file rules
+        spec["tex_strict"] = True
     return spec
 
 
@@ -471,6 +510,20 @@ def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(str(cert), str(key))
     return ctx
+
+
+def _trim_log(f: Path, limit: int = 5 * 2**20, keep: int = 2**20) -> None:
+    """The macOS login item appends errors to helper.log forever: past `limit`, keep the last `keep` bytes
+    in helper.log.1 and empty the log (truncated in place: launchd holds it open)."""
+    try:
+        if f.stat().st_size <= limit:
+            return
+        with open(f, "rb") as src:
+            src.seek(-keep, os.SEEK_END)
+            write_private(f.with_name(f.name + ".1"), src.read())
+        os.truncate(f, 0)
+    except OSError:
+        pass
 
 
 def _registered() -> bool:
@@ -520,6 +573,7 @@ def serve(
     ready_event: threading.Event | None = None,
 ):
     scheme = "http" if http else "https"
+    _trim_log(CONF / "helper.log")
     Handler.H = Helper(port, workers, scheme)
     from . import ribbon
 

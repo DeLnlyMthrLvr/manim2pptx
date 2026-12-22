@@ -13,11 +13,14 @@ import base64
 import gzip
 import json
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
 
 from lxml import etree
+
+from .safe_xml import parse_part
 
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 TAG = f"{{{P_NS}}}tag"
@@ -57,6 +60,7 @@ def _record(engine, meta: dict, folders: list[Path]):
         )
         return record_scene(cls, fps=2, params=json.loads(val("M2P_PARAMS") or "{}"), dep_folders=cls._m2p_folders)
     gen = scene_source(m2p_presets, val("M2P_PRESET"), json.loads(val("M2P_VALUES") or "{}"))
+    engine._set_env(engine.TEX_PARANOID)  # preset values: LaTeX may not read files (cleanup() restores)
     cls = engine._load_code(gen["source"], gen["scene"])
     return record_scene(cls, fps=2, params={"_theme": json.loads(val("M2P_THEME") or "{}")}, dep_folders=[])
 
@@ -66,9 +70,10 @@ def _is_preset(tags: dict) -> bool:
     return "M2P_PRESET" in tags and kind != "code"
 
 
-def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = True) -> dict:
+def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = True, trust=None) -> dict:
     """`files=False` stores helper modules only, leaving data files (pictures) out: a lighter deck that
-    re-renders where those files are."""
+    re-renders where those files are. Repairing runs each code animation's code (the caller asks first);
+    `trust` (a TrustStore) then remembers that code as allowed, so the add-in doesn't ask again."""
     from manim2pptx.compiler import support_tags
 
     from . import engine
@@ -78,14 +83,22 @@ def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = 
     parts = {}  # tag part -> (root, {name: element})
     animations: dict[str, list[str]] = {}
     for n in names:
-        root = etree.fromstring(zin.read(n))
+        root = parse_part(zin, n)
         tags = {t.get("name"): t for t in root.iter(TAG)}
         parts[n] = (root, tags)
         if "M2P_SCENE_UID" in tags:
             animations.setdefault(tags["M2P_SCENE_UID"].get("val"), []).append(n)
+    work = Path(tempfile.mkdtemp(prefix="m2p_repair_"))
+    engine._configure(16 / 9, work)
+    try:
+        return _repair(zin, parts, animations, folders, out, say, files, trust, engine, support_tags)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _repair(zin, parts, animations, folders, out, say, files, trust, engine, support_tags) -> dict:
     changed: set[str] = set()
     report = {"repaired": 0, "unchanged": 0, "failed": 0, "skipped": 0}
-    engine._configure(16 / 9, Path(tempfile.mkdtemp(prefix="m2p_repair_")))
 
     def is_meta(n):  # the slide holding the animation's code (a code animation) or its values (a preset)
         t = parts[n][1]
@@ -100,6 +113,11 @@ def repair(deck: Path, folders: list[Path], out: Path, say=print, files: bool = 
         label = next((meta[k].get("val") for k in ("M2P_SCENE", "M2P_NAME", "M2P_PRESET") if k in meta), meta_name)
         try:
             ir = _record(engine, meta, folders)
+            if trust is not None and not _is_preset(meta):
+                code = gzip.decompress(base64.b64decode(meta["M2P_SOURCE_GZ_B64"].get("val"))).decode("utf-8")
+                deps = _unpack(meta["M2P_DEPS_GZ_B64"].get("val") if "M2P_DEPS_GZ_B64" in meta else None, {})
+                trust.add(code, deps)  # as stored before repair: what the add-in will send
+                trust.add(code, ir.deps)  # and with the helpers repair stores
         except Exception as e:  # noqa: BLE001
             report["failed"] += 1
             say(f"  ! {label}: {str(getattr(e, 'args', [e])[0]).splitlines()[0][:200]}")
