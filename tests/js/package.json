@@ -1,2 +1,2 @@
 { "name": "m2p-addin-tests", "private": true, "version": "0.0.0",
-  "devDependencies": { "puppeteer-core": "^23.0.0", "jszip": "^3.10.1" } }
+  "devDependencies": { "puppeteer-core": "^26.3.0", "jszip": "^3.10.1" } }
