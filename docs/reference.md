@@ -1,0 +1,205 @@
+# Reference
+
+Details behind the [README](../README.md): presets in code, the command-line compiler, how slides are
+made, and the local helper. For working on manim2pptx itself, see [development.md](development.md).
+
+- [Writing your own presets](#writing-your-own-presets)
+- [Command-line compiler](#command-line-compiler)
+- [How it works](#how-it-works)
+- [Code that travels with its slides](#code-that-travels-with-its-slides)
+- [VS Code link](#vs-code-link)
+- [The helper](#the-helper)
+- [What setup does](#what-setup-does)
+- [Updating, in detail](#updating-in-detail)
+- [Limitations](#limitations)
+
+## Writing your own presets
+
+A preset is a Python class: a schema, which becomes the form, and a `build()` method with ordinary
+Manim code. Put the file in `~/.manim2pptx/presets/` and it appears in the gallery. A complete
+example is in [`examples/pendulum_preset.py`](../examples/pendulum_preset.py):
+
+```python
+class Pendulum(Preset):
+    ID, NAME, CATEGORY = "pendulum", "Pendulum", "Functions"
+    DESCRIPTION = "A pendulum swinging with the given amplitude and period."
+    SCHEMA = [
+        P("amplitude", "number", 30.0, label="Amplitude (degrees)", min=5, max=80),
+        P("swings", "int", 2, label="Swings", min=1, max=6),
+        P("color", "color", "accent1", group="Style"),
+    ]
+
+    def build(self):
+        a = np.radians(self.p["amplitude"])  # values arrive checked and converted
+        ...
+        self.play(..., run_time=self.rt(2.0))  # rt() applies the Speed setting
+        self.next_slide()  # a click point, when Clicks is "one per step"
+```
+
+**Fields.** `P(name, kind, default, label=, help=, group=, optional=, ...)`. `group` is one of
+Basic, Advanced, Style or Timing; `optional=True` lets `numbers` and `expr` fields stay empty.
+
+| Kind | Extra arguments | Value in `self.p[name]` |
+| --- | --- | --- |
+| `expr` | `vars=("x", "a")` | the text, checked; `self.fn(name)` gives a safe callable |
+| `number`, `int` | `min`, `max`, `step` | float or int |
+| `range` |  | `[lo, hi]`, smallest first |
+| `numbers` | `length` | list of floats |
+| `choice` | `options=["a", "b"]` or `[["value", "Label"], ...]` | the chosen value |
+| `bool` |  | `True` or `False` |
+| `color` |  | `#RRGGBB` or `accent1` to `accent6`; `self.c(name)` resolves it |
+| `text`, `latex` |  | string; `latex` refuses file and shell commands such as `\input` |
+
+**Helpers on `self`:** `theme` (background, text, muted, grid, accents, font), `fg` (the text colour),
+`c(name)` for colours, `rt(seconds)` for Speed, `content_box()` for the area below the title,
+`axes(...)` for themed axes, `tex(...)` and `text(...)` for labels, `readout(label, tracker)` for a
+live number, `fn(name)` for an `expr` field.
+
+Every preset also gets the shared settings *Slide title* (a native, editable title), *Speed*, *Look*
+and *Clicks*. Your presets appear in the gallery at once, and in the ribbon's menus after `m2p manifest`
+and a PowerPoint restart; they use their subject's icon there.
+
+## Command-line compiler
+
+The compiler works without the add-in, on any Manim scene:
+
+```bash
+python -m manim2pptx scene.py MyScene -o out.pptx
+python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitude=40
+```
+
+| Option | Values | Meaning |
+| --- | --- | --- |
+| `--mode` | `auto` (default), `morph`, `flipbook` | How animations become slides (see below). |
+| `--pacing` | `click` (default), `auto`, `markers` | One click per animation, play through, or click only at `self.next_slide()`. |
+| `--fps`, `--flip-fps` | default 30 | Recording and flipbook frame rates. |
+| `--param` | `key=json` | Sets `self.PARAMS[key]` in the scene. |
+| `--report` | path | Writes a JSON report: slides, shapes, strategy per animation, warnings. |
+
+## How it works
+
+1. **Record.** The scene runs in Manim as usual, but `play()` is replaced: Manim's own animation loop
+   advances each animation, and instead of rasterising a video frame the recorder snapshots every
+   shape as the camera sees it (Bézier paths, fills, strokes, gradients, 3D projection and shading).
+2. **Choose a strategy per animation.**
+   - *Native effect* when PowerPoint has an exact equivalent: fades, zooms, straight-line motion, and
+     Write (outline pieces drawn in, then filled).
+   - *Morph* for smooth shape changes: a few keyframe slides joined by Morph transitions.
+   - *Flipbook* when Morph would be visibly wrong: frames as shapes on one slide, shown and hidden
+     on PowerPoint's own timeline.
+3. **Write.** Every shape becomes a DrawingML freeform (`custGeom`), simplified to about a third of a
+   pixel. Slides carry tags, so the add-in can find and rebuild each animation:
+
+   | Tag | Holds |
+   | --- | --- |
+   | `M2P_SCENE_UID` | Groups the slides of one animation |
+   | `M2P_PLAY`, `M2P_LINE` | Which `play()` made this slide, and its line of code (for Live code) |
+   | `M2P_KIND`, `M2P_PRESET`, `M2P_VALUES` | Preset and the values it was made with |
+   | `M2P_SOURCE_GZ_B64`, `M2P_SCENE`, `M2P_PARAMS` | Code scenes: compressed source and parameters |
+   | `M2P_DEPS_GZ_B64` | Helper modules the code imports (`{name: source}`, compressed) |
+   | `M2P_FILES_GZ_B64` | Data files it read from its folders (`{relative path: base64}`, compressed) |
+   | `M2P_THEME`, `M2P_OPTIONS`, `M2P_ENGINE` | Look, compile options, helper version |
+
+The output passes the ECMA-376 schema check (`tools/validate.py`).
+
+## Code that travels with its slides
+
+Code often imports shared code from a file next to it (`from talk import *`) and reads pictures or data
+from its folder. Those helper modules and data files are stored with the slides (up to 12 MB per
+animation), so the animation re-renders on any computer and for colleagues. Paths should be relative to
+the code's own file (`os.path.dirname(__file__)`), not absolute. The folder `~/.manim2pptx/lib` is also on
+every code animation's import path, for helpers you share across decks.
+
+Older decks can be brought up to date with the deck closed in PowerPoint:
+
+```bash
+m2p repair deck.pptx --from folder/with/the/helpers     # --no-files: helpers only, pictures stay outside
+```
+
+It stores helpers and data files (decks before 0.3.1) and each slide's line of code (before 0.3.0). The
+side panel also finds a slide's missing line by itself the first time you open it.
+
+## VS Code link
+
+The **VS Code** button writes the animation to `~/.manim2pptx/live/`, a ready workspace (the helper's
+Python is its interpreter, and a `CLAUDE.md` explains the files to Claude), and opens it at the lines
+behind the slide in view. Each save updates the slides (**Update on save**); with **Follow slides** on,
+VS Code jumps to the code of whichever slide you select in PowerPoint.
+
+While linked, the code is edited in VS Code only. It comes back to the panel when you close the file's
+tab or window, quit VS Code, or press **Stop**. A small extension, *manim2pptx Live code*, tells the
+helper which of these files are open in a tab: it writes a list of open file names to
+`~/.manim2pptx/live/.open/` every two seconds and does nothing else. Setup and update install it, and so
+does the first **VS Code** click. Without it (no `code` command, or VSCodium), the panel only notices when
+VS Code quits. If the `code` command isn't found, the panel shows the file's path to open by hand.
+
+## The helper
+
+`m2p serve` starts a server on `https://localhost:8765` that serves the add-in's pages and an API.
+Rendering runs in a pool of warm worker processes, so Manim's start-up cost is paid once; jobs report
+progress per step, can be cancelled, and identical requests come from a cache. Compiled LaTeX is kept
+between jobs (`~/.manim2pptx/cache/tex`, up to 200 MB). A job stops after 5 minutes without progress
+or an hour in all.
+
+**Security.** It listens on 127.0.0.1 only. Every API call needs a per-installation token, which the
+add-in's pages receive when the helper serves them. Requests with a foreign `Origin` or `Host` header
+are refused (against DNS rebinding), and the pages may only be framed by Office hosts. Preset maths
+is parsed by a whitelist evaluator, never `eval`. The Code view runs your Python on your own machine,
+like any script.
+
+**API** (all under `/api`, token in `X-M2P-Token`):
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /health` | Version, Manim version, workers, ribbon state |
+| `GET /presets` | Catalog with schemas |
+| `POST /jobs` | Start a render: preset or code, values, theme, options |
+| `GET /jobs/{id}`, `DELETE /jobs/{id}` | Progress and result, or cancel |
+| `GET /jobs/{id}/pptx` | The finished .pptx |
+| `POST /validate` | Check values without rendering |
+| `POST /theme` | Read theme and slide size from a .pptx |
+| `GET /source/{id}` | A preset as an editable template |
+| `POST /scene-source` | One animation as code: a preset with its values baked in |
+| `POST /live/open`, `GET /live/file` | Write an animation to the live folder and open it in VS Code; read it back after a save |
+| `GET`, `POST /user-presets` | List or save your presets |
+| `POST /cancel-group` | Cancel superseded previews |
+
+**Files** in `~/.manim2pptx` (or `$M2P_HOME`): `token`, `certs/`, `manifest.xml`, `presets/`, `live/`,
+`lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
+
+## What setup does
+
+`m2p setup` asks before each step:
+
+1. **Certificate.** Office only loads add-ins over https, so the helper needs a certificate your
+   computer trusts. Setup creates a private certificate authority that can only sign for `localhost`
+   and adds it to the trusted store: the current user's store on Windows, the System keychain on macOS
+   (asks for your password), the system store plus Chrome's store on Linux.
+2. **Add-in.** Writes the manifest to `~/.manim2pptx/manifest.xml` and registers it for PowerPoint:
+   the Office developer registry key on Windows, PowerPoint's `wef` folder on macOS.
+3. **Start at login.** A Startup-folder entry on Windows, a LaunchAgent on macOS, a systemd user
+   service on Linux.
+4. **VS Code extension** (optional), see [VS Code link](#vs-code-link).
+
+`m2p uninstall` undoes all of it.
+
+## Updating, in detail
+
+`m2p update` pulls the latest code, reinstalls if needed, writes the manifest, installs the VS Code
+extension, and restarts the helper. Install with `pip install -e .`: a plain `pip install .` copies the
+code into the environment, so later pulls never reach it; `m2p` notices such a copy, warns, and
+`m2p update` switches it to an editable install. `m2p --version` shows the version and git commit.
+
+PowerPoint keeps its own copy of the ribbon. When the Manim tab changed, its add-in cache must be cleared,
+as [Microsoft documents](https://learn.microsoft.com/office/dev/add-ins/testing/clear-cache), and only
+while PowerPoint is closed. `m2p update` does this if PowerPoint is closed; otherwise the helper does it as
+soon as you quit PowerPoint, and the side panel tells you to. Other add-ins you sideloaded are kept.
+`m2p ribbon` does it by hand.
+
+## Limitations
+
+- Tested automatically against a simulated PowerPoint and in a real browser, and by hand in
+  PowerPoint for Mac. Windows and PowerPoint on the web have not been tried by hand yet.
+- PowerPoint's Morph eases differently from Manim's `smooth`, so long Morphs can look slightly
+  different. Flipbooks match Manim exactly but use more shapes.
+- Requires Microsoft 365. Perpetual versions (PowerPoint 2019, 2021) lack the APIs the add-in uses.
