@@ -72,7 +72,6 @@
           <button class="btn" id="slide-vscode" title="Edit this animation in VS Code; saving there updates the slides">VS Code</button>
           <button class="btn" id="slide-revert" disabled>Revert</button>
         </div>
-        <p class="hint">Ctrl+Enter updates. Only this animation's slides are replaced; you stay on this slide.</p>
         <pre id="slide-error" class="hint hidden"></pre>
         <div class="stage hidden" id="slide-stage"><img id="slide-img" alt="Preview of the edited animation">
           <div class="overlay hidden" id="slide-busy"><div><div class="spinner"></div>Rendering…</div></div></div>
@@ -143,7 +142,6 @@
     <!-- ================= Code -->
     <section id="view-code" class="view" role="tabpanel">
       <h2>Code</h2>
-      <p class="sub">Any Manim scene, compiled to native slides. Start from a preset to keep its form when you save it as your own.</p>
       <div class="row" style="margin-bottom:8px">
         <select id="code-template" class="grow" aria-label="Start from"></select>
         <button class="btn small" id="code-load">Load</button>
@@ -189,13 +187,13 @@
         <h3>Footer</h3>
         <div class="field"><label for="foot-text">Text on every slide</label>
           <input id="foot-text" type="text" maxlength="200" placeholder="Your name · you@university.edu">
-          <div class="help">Saved in this presentation, and kept up to date as slides are added, moved or deleted.</div></div>
+          </div>
         <label class="check"><input type="checkbox" id="foot-numbers"> Slide numbers, one per animation</label>
         <label class="check"><input type="checkbox" id="foot-skip" checked> Leave the first slide clean</label>
       </div>
       <h3>Palettes</h3>
       <p class="hint">New animations use the palette marked <b>In use</b>; each animation's form can pick another
-        (<b>Palette</b>, at the top). Make your own, or start from a copy of a built-in one.</p>
+        (<b>Palette</b>, at the top).</p>
       <div id="pal-list" class="pal-list"></div>
       <div class="row"><button class="btn small" id="pal-new">New palette</button></div>
       <div id="pal-editor" class="pal-editor hidden">
@@ -217,8 +215,7 @@
       <h3>Helper</h3>
       <p class="hint" id="set-helper"></p>
       <h3>About</h3>
-      <p class="hint">manim2pptx %%M2P_VERSION%%. Animations become native PowerPoint shapes, Morph transitions and
-        timed effects: no videos. Your own presets live in <code id="set-userdir">~/.manim2pptx/presets</code>.</p>
+      <p class="hint">manim2pptx %%M2P_VERSION%%. Your own presets live in <code id="set-userdir">~/.manim2pptx/presets</code>.</p>
     </section>
   </main>
 
