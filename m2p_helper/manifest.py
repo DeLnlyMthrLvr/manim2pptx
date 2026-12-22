@@ -17,7 +17,7 @@ from __future__ import annotations
 from xml.sax.saxutils import quoteattr
 
 from . import __version__
-from .icons import CATEGORY_ICON, MENU_SIZES
+from .icons import CATEGORY_ICON
 from .preset_icons import ICONS as PRESET_ICONS
 
 ADDIN_ID = "6f1d2a5e-3b7c-4c5e-9a3e-2f8b1c0d4e77"
@@ -55,9 +55,16 @@ def build_manifest(base_url: str, catalog: dict, key: str = "") -> str:
             images[rid(n)] = f"{base}/icons/{name}-{n}.png"
         return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{rid(n)}"/>' for n in sizes) + "</Icon>"
 
+    def item_icon(name):  # a menu item: the Mac draws the 80 px slot, so it gets a 16 pt picture (icons.render_menu)
+        rid = lambda n: f"I.{name[: 32 - 5 - len(str(n))]}.{n}"  # noqa: E731
+        ids = {16: rid(16), 32: rid(32), 80: f"M.{name[:28]}"}
+        for n, i in ids.items():
+            images[i] = f"{base}/icons/{name}-{'menu' if n == 80 else n}.png"
+        return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{i}"/>' for n, i in ids.items()) + "</Icon>"
+
     def preset_icon(pid, cat):  # its own picture; your own presets show their subject's
         own = f"p_{pid}"
-        return icon(own, MENU_SIZES) if own in PRESET_ICONS else icon(CATEGORY_ICON.get(cat, "gallery"))
+        return item_icon(own) if own in PRESET_ICONS else item_icon(CATEGORY_ICON.get(cat, "gallery"))
 
     def fn_action(fn):
         return f'<Action xsi:type="ExecuteFunction"><FunctionName>{fn}</FunctionName></Action>'
@@ -88,7 +95,7 @@ def build_manifest(base_url: str, catalog: dict, key: str = "") -> str:
         items.append(
             f'<Item id="M2P.C.{i}.all"><Label resid="{s(f"CA.{i}", "Browse all in the gallery…")}"/>'
             f'<Supertip><Title resid="CA.{i}"/><Description resid="{lng(f"CAD.{i}", "Open the gallery filtered to " + cat + ".")}"/></Supertip>'
-            f"{icon('gallery')}{fn_action(f'cat{i}')}</Item>"
+            f"{item_icon('gallery')}{fn_action(f'cat{i}')}</Item>"
         )
         return (
             f'<Control xsi:type="Menu" id="M2P.C.{i}"><Label resid="{s(f"C.{i}", cat)}"/>'
