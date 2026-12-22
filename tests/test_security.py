@@ -192,3 +192,20 @@ def test_login_items_survive_unusual_paths():
     assert plistlib.loads(cli.launch_agent(cmd))["ProgramArguments"] == cmd
     line = cli.systemd_command(["/home/a b/py", "-m", "x%y"])
     assert line == '"/home/a b/py" "-m" "x%%y"'
+
+
+def test_shutdown_leaves_no_worker_processes(tmp_path):
+    """Stopping the helper (m2p restart, update) must not leave workers running: the dispatch loop used to
+    start replacements for the workers shutdown had just killed."""
+    import multiprocessing as mp
+
+    from m2p_helper.jobs import JobManager
+
+    jm = JobManager(workers=2, cache_dir=tmp_path / "cache", user_dir=tmp_path / "presets")
+    for _ in range(100):
+        if all(w.ready for w in jm.workers):
+            break
+        time.sleep(0.2)
+    jm.shutdown()
+    time.sleep(1.0)
+    assert [p for p in mp.active_children() if p.is_alive()] == []

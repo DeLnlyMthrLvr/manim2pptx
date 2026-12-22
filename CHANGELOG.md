@@ -33,6 +33,8 @@ add-in now gets its key from the manifest, which the helper refreshes while Powe
 - Presentation XML is read with entities, DTDs and network access off, whatever lxml version is installed.
 - Request checks: body size and type, render options within bounds (frame rate, preview sizes, mode).
 - In-panel questions replace `confirm()` and `prompt()`, which Office on the web blocks.
+- Fix: stopping the helper could leave worker processes running (the dispatch loop replaced the workers
+  shutdown had just stopped); workers also exit quietly when the helper goes away.
 - The macOS login item and the Linux service are written correctly for any path; the macOS log is trimmed.
 - Repository: README opens with an animation of real slides and what sets this approach apart; SECURITY.md,
   THIRD_PARTY_NOTICES.md, CI on every push and pull request, package metadata; internal notes removed.

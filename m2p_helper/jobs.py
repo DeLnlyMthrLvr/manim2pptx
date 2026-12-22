@@ -98,6 +98,8 @@ class _Worker:
         with contextlib.suppress(Exception):
             self.proc.kill()
         with contextlib.suppress(Exception):
+            self.proc.join(timeout=2)  # reaped, not left as a zombie
+        with contextlib.suppress(Exception):
             self.conn.close()
 
 
@@ -216,7 +218,14 @@ class JobManager:
                     w.served = RECYCLE
 
     def shutdown(self):
-        self._stop = True
+        """Stop for good: no job runs and no worker is started again (the dispatch loop used to replace the
+        workers this kills, leaving orphan processes behind)."""
+        with self.lock:
+            self._stop = True
+            for w in self.workers:
+                w.kill()
+        if self.thread is not threading.current_thread():
+            self.thread.join(timeout=5)
         for w in self.workers:
             w.kill()
 
@@ -267,6 +276,9 @@ class JobManager:
 
     def _replace(self, w: _Worker, why: str):
         with self.lock:
+            if self._stop:  # shutting down: a worker that stops is not replaced
+                w.kill()
+                return
             if w.job and w.job in self.jobs:
                 j = self.jobs[w.job]
                 if j.state == "running":
