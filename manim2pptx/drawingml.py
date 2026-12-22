@@ -147,7 +147,9 @@ def simplify_subpath(sp: np.ndarray, tol: float) -> np.ndarray:
     return np.vstack(out).reshape(-1, 2)
 
 
-def item_geometry(item, frame: Frame, adaptive: bool = False, res: int | None = None, simplify_px: float = 0.0):
+def item_geometry(
+    item, frame: Frame, adaptive: bool = False, res: int | None = None, simplify_px: float = 0.0, box=None
+):
     """Return (off_x, off_y, cx, cy, path_xml) with path normalized to the bounding box.
 
     adaptive=True picks a coarser path grid for small shapes (~1/16 px at 1080p), used for
@@ -157,8 +159,11 @@ def item_geometry(item, frame: Frame, adaptive: bool = False, res: int | None = 
     if simplify_px > 0:
         tol = simplify_px * frame.slide_w / 1920.0
         emu = [simplify_subpath(sp, tol) for sp in emu]
-    allp = np.vstack(emu)
-    mn, mx = allp.min(axis=0), allp.max(axis=0)
+    if box is None:
+        allp = np.vstack(emu)
+        mn, mx = allp.min(axis=0), allp.max(axis=0)
+    else:  # a fixed box in EMU (x0, y0, x1, y1), shared by every keyframe of the object: see compiler.res_map
+        mn, mx = np.array(box[:2], dtype=float), np.array(box[2:], dtype=float)
     ext = np.maximum(mx - mn, 1.0)
     if res is None:
         res = res_for_extent(float(max(ext)) / frame.slide_w * 1920.0) if adaptive else PATH_RES
@@ -209,7 +214,7 @@ def picture_xml(item, frame: Frame, alloc, name: str, geometry=None) -> tuple[st
 
 
 def shape_xml(
-    item, frame: Frame, alloc, name: str, descr: str = "", geometry=None, res: int | None = None
+    item, frame: Frame, alloc, name: str, descr: str = "", geometry=None, res: int | None = None, box=None
 ) -> tuple[str, int]:
     """One <p:sp> (plus an optional background-stroke twin). Returns (xml, main_shape_id).
 
@@ -217,7 +222,7 @@ def shape_xml(
     """
     if getattr(item, "image_key", ""):
         return picture_xml(item, frame, alloc, name, geometry)
-    off_x, off_y, cx, cy, path = geometry or item_geometry(item, frame, res=res)
+    off_x, off_y, cx, cy, path = geometry or item_geometry(item, frame, res=res, box=box)
     ang = _grad_angle(item, frame)
     has_fill = float(np.max(item.fill[:, 3])) > 1e-4 if len(item.fill) else False
     fill = _paint(item.fill, ang) if has_fill else "<a:noFill/>"

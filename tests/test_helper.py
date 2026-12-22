@@ -690,8 +690,8 @@ def test_restart_waits_for_powerpoint_then_refreshes_the_ribbon(tmp_path, monkey
 
 
 def test_determinant_morphs_point_by_point(tmp_path):
-    # the square, the arrows and the grid used to change path grid between the slides Morph pairs, so
-    # PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
+    # the square, the arrows and the grid used to change box (and path grid) between the slides Morph pairs,
+    # so PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
     import base64
 
     from test_pipeline import morph_grid_changes
@@ -708,3 +708,17 @@ def test_determinant_morphs_point_by_point(tmp_path):
     deck = tmp_path / "det.pptx"
     deck.write_bytes(base64.b64decode(out["pptx_b64"]))
     assert morph_grid_changes(deck) == []
+
+
+def test_ribbon_failure_clears_once_the_tab_is_current(tmp_path):
+    # the helper may fail to refresh the tab (macOS blocks it); `m2p restart` then does it from a terminal,
+    # and the side panel must stop reporting the old failure
+    from m2p_helper import ribbon
+
+    manifest = tmp_path / "manifest.xml"
+    manifest.write_text("<new/>")
+    w = ribbon.Watch(manifest, tmp_path, lambda: True)
+    w.state, w.message = "failed", "Operation not permitted"
+    assert w.status()["state"] == "failed"  # still the old tab
+    (tmp_path / "ribbon-shown.xml").write_text("<new/>")  # refreshed from a terminal
+    assert w.status() == {"state": "current", "message": ""}

@@ -6,6 +6,21 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.0.2 (2026-12-22)
+
+- **Fix: Morph after another animation still turned into a blurry zoom** (1.0.1 fixed only part of it).
+  Checked this time in PowerPoint's own video export: PowerPoint morphs a freeform point by point only when
+  its box stays the same; when the box changes, it stretches a picture of the old shape into the new box.
+  A grid line has a flat box (zero height) until a shear turns it, so the stretch smeared it into a wide,
+  blurry band. Each object now keeps one box for the whole scene, the union of everywhere it goes, and only
+  its points move. A zoom (FadeIn with a scale) keeps its own box, since it scales about its centre. Decks
+  are about 8% larger. Re-render existing animations (**Re-render all**) to pick up the fix.
+- **Fix: the footer failed in presentations with a theme font** ("The property 'name' is not available"):
+  it read the font of a text box it had only just made. The test stand-in for PowerPoint now refuses such
+  reads too, as PowerPoint does.
+- **Fix: a stale "The Manim tab could not be refreshed" error.** When the helper couldn't refresh the tab
+  (macOS blocks it) and `m2p restart` then did it from the terminal, the panel kept showing the old error.
+
 ## 1.0.1 (2026-12-22)
 
 - **Fix: Morph after another animation turned into a blurry zoom.** Each slide kept an object's path on a

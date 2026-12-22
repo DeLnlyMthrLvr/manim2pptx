@@ -83,8 +83,11 @@
   }
 
   function boxProxy(s, b, queue) {
-    const font = { load() {}, get color() { return b.font.color; }, set color(v) { b.font.color = v; },
-                   get size() { return b.font.size; }, set size(v) { b.font.size = v; }, get name() { return b.font.name; }, set name(v) { b.font.name = v; } };
+    // like PowerPoint: a property can be read only after load() (a box made in this run has none loaded)
+    let loaded = false;
+    const read = (k) => { if (!loaded) throw new Error(`The property '${k}' is not available. Before reading the property's value, call the load method`); return b.font[k]; };
+    const font = { load() { loaded = true; }, get color() { return read("color"); }, set color(v) { b.font.color = v; },
+                   get size() { return read("size"); }, set size(v) { b.font.size = v; }, get name() { return read("name"); }, set name(v) { b.font.name = v; } };
     const range = { load() {}, get text() { return b.text; }, set text(v) { b.text = v; }, font,
                     paragraphFormat: { set horizontalAlignment(v) { b.align = v; }, get horizontalAlignment() { return b.align; } } };
     return { get id() { return b.id; }, get name() { return b.name; }, set name(v) { b.name = v; },
