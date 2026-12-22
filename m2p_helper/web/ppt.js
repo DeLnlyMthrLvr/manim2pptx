@@ -76,7 +76,7 @@ const PPT = (() => {
 
   // Small tags, read whenever the panel follows the selection. The large ones (code, helper modules, data
   // files: megabytes with pictures) are read only for the animation being edited or re-rendered (heavy()).
-  const LIGHT = ["M2P_SCENE_UID", "M2P_INDEX", "M2P_SLIDE_COUNT", "M2P_LINE", "M2P_KIND", "M2P_PRESET", "M2P_NAME",
+  const LIGHT = ["M2P_SCENE_UID", "M2P_INDEX", "M2P_SLIDE_COUNT", "M2P_LINE", "M2P_PLAY", "M2P_KIND", "M2P_PRESET", "M2P_NAME",
                  "M2P_VALUES", "M2P_PARAMS", "M2P_THEME", "M2P_OPTIONS", "M2P_SCENE", "M2P_ENGINE", "M2P_VERSION"];
   const HEAVY = ["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"];
 
@@ -105,10 +105,19 @@ const PPT = (() => {
         const uid = tags.M2P_SCENE_UID;
         if (!byUid.has(uid)) byUid.set(uid, { uid, slides: [], meta: null, metaId: null });
         const sc = byUid.get(uid);
-        sc.slides.push({ id: s.id, index, line: Number(tags.M2P_LINE) || 0 }); // line of the code behind it
+        // line of the code behind it; play: which play() made it (to find the line for slides made before lines)
+        sc.slides.push({ id: s.id, index, line: Number(tags.M2P_LINE) || 0, play: tags.M2P_PLAY === undefined ? -1 : Number(tags.M2P_PLAY) });
         if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = s.id; }
       });
       return [...byUid.values()].filter((s) => s.meta).map(describe);
+    });
+  }
+
+  /** Set tags on slides: entries [{id, key, value}]. */
+  async function setTags(entries) {
+    return PowerPoint.run(async (ctx) => {
+      entries.forEach((e) => ctx.presentation.slides.getItem(e.id).tags.add(e.key, String(e.value)));
+      await ctx.sync();
     });
   }
 
@@ -171,9 +180,11 @@ const PPT = (() => {
         if (sel.items.length) target = sel.items[sel.items.length - 1].id;
         // never split an animation: if the selection is inside one, insert after its last slide
         if (target) {
-          before.items.forEach((s) => s.tags.load("items/key,items/value"));
+          // only the small uid tag: reading every tag's value would pull each animation's stored code too
+          const uids = before.items.map((s) => s.tags.getItemOrNullObject("M2P_SCENE_UID"));
+          uids.forEach((t) => t.load("value"));
           await ctx.sync();
-          const uidOf = (s) => { const t = s.tags.items.find((x) => x.key.toUpperCase() === "M2P_SCENE_UID"); return t ? t.value : null; };
+          const uidOf = (s) => { const t = uids[before.items.indexOf(s)]; return t.isNullObject ? null : t.value; };
           const i = before.items.findIndex((s) => s.id === target);
           const uid = i >= 0 ? uidOf(before.items[i]) : null;
           if (uid) {
@@ -202,7 +213,13 @@ const PPT = (() => {
    *  `keep` = position within the animation to leave selected (the slide you were on), default the first. */
   async function replace(scene, pptxB64, keep = 0) {
     const lastId = scene.slides[scene.slides.length - 1].id;
-    const fresh = await insert(pptxB64, lastId);
+    let fresh;
+    try {
+      fresh = await insert(pptxB64, lastId);
+    } catch (e) {
+      throw new Error(`PowerPoint could not add the new slides (${e.message || e}). The old slides are unchanged; ` +
+        "try again, and if it keeps failing save the deck and restart PowerPoint.");
+    }
     await PowerPoint.run(async (ctx) => {
       scene.slides.forEach((s) => ctx.presentation.slides.getItem(s.id).delete());
       await ctx.sync();
@@ -241,5 +258,5 @@ const PPT = (() => {
   }
 
   return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
-           selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
+           setTags, selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
 })();

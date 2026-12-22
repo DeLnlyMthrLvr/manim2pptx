@@ -21,7 +21,7 @@ execFileSync("python3", ["-c", `from pptx import Presentation; p=Presentation();
 const deckB64 = fs.readFileSync(deckPath).toString("base64");
 
 const helper = spawn("python3", ["-W", "ignore", "-c", `import sys; sys.path.insert(0, ${JSON.stringify(ROOT)})
-from m2p_helper.server import serve; serve(port=${PORT}, workers=2, http=True)`], { env: { ...process.env, M2P_HOME: HOME, M2P_VSCODE_FLAG: path.join(HOME, "vscode-open") }, stdio: ["ignore", "pipe", "pipe"] });
+from m2p_helper.server import serve; serve(port=${PORT}, workers=2, http=True)`], { env: { ...process.env, M2P_HOME: HOME, M2P_VSCODE_FLAG: path.join(HOME, "vscode-open"), M2P_NO_VSCODE_EXT: "1" }, stdio: ["ignore", "pipe", "pipe"] });
 let helperLog = "";
 helper.stdout.on("data", (d) => { helperLog += d; });
 helper.stderr.on("data", (d) => { helperLog += d; });
@@ -242,6 +242,47 @@ async function main() {
     await page.click("#slide-unlink");
     ok("Stop ends the link and the code shows again", !(await page.$eval("#slide-code-wrap", (e) => e.classList.contains("hidden"))) &&
        !(await page.$eval("#slide-editor", (e) => e.readOnly)));
+    // with the VS Code extension: closing the file's tab ends the link, though VS Code keeps running (a Mac)
+    fs.writeFileSync(vsFlag, "");
+    await page.$eval("#slide-autoupdate", (e) => { e.checked = false; });
+    await page.click("#slide-vscode");
+    await page.waitForFunction(() => window.App.sv.link, { timeout: 30000 });
+    const link2 = await page.evaluate(() => window.App.sv.link);
+    const beatDir = path.join(HOME, "live", ".open");
+    fs.mkdirSync(beatDir, { recursive: true });
+    let openNow = [link2.file];
+    const beat = () => fs.writeFileSync(path.join(beatDir, "123-test.json"), JSON.stringify({ t: Date.now(), open: openNow }));
+    beat();
+    const beatTimer = setInterval(beat, 1000);
+    await page.waitForFunction(() => window.App.sv.link && window.App.sv.link.sawOpen, { timeout: 30000 });
+    ok("the VS Code extension's report shows the file open", true);
+    const text2 = fs.readFileSync(link2.path, "utf8");
+    fs.writeFileSync(link2.path, "# notes added in VS Code\n# a second line\n" + text2);
+    await new Promise((r) => setTimeout(r, 2500));
+    ok("a VS Code save keeps the link while the tab stays open", await page.evaluate(() => !!window.App.sv.link));
+    openNow = [];
+    await page.waitForFunction(() => !window.App.sv.link, { timeout: 30000 });
+    clearInterval(beatTimer);
+    ok("closing the file's tab ends the link, even with VS Code still running",
+       /closed the file in VS Code/.test(await page.$eval("#notice", (e) => e.textContent)) && fs.existsSync(vsFlag));
+    const after = await page.evaluate(() => ({ hidden: document.querySelector("#slide-code-wrap").classList.contains("hidden"),
+      step: document.querySelector("#slide-step").textContent, ed: document.querySelector("#slide-editor").value,
+      vals: document.querySelector("#slide-values").value, dirty: App.isDirty() }));
+    ok("the slide's own code comes back, with the VS Code changes, lines moved", !after.hidden && /lines \d+–\d+ · with changes not on the slides yet/.test(after.step) &&
+       !/^class /m.test(after.ed) && after.dirty, JSON.stringify(after).slice(0, 300));
+    await page.click("#slide-revert");
+    ok("Revert drops the VS Code changes", await page.evaluate(() => !App.isDirty() && App.sv.base === App.sv.original));
+    await page.$eval("#slide-autoupdate", (e) => { e.checked = true; });
+    fs.unlinkSync(vsFlag);
+
+    // older decks: slides without the line behind them get it, found by running the code once
+    await page.evaluate(() => { window.__ppt.slides.forEach((s) => { if (s.tags.M2P_NAME === "Riemann sum" || s.tags.M2P_SCENE_UID === window.__ppt.slides.find((x) => x.tags.M2P_NAME === "Riemann sum").tags.M2P_SCENE_UID) delete s.tags.M2P_LINE; }); App.sv.uid = null; });
+    const rNow = sceneSlides(await tagsOf(), rUid);
+    await select(rNow[2].id);
+    await page.waitForFunction((uid) => window.__ppt.slides.filter((s) => s.tags.M2P_SCENE_UID === uid && s.tags.M2P_PLAY !== undefined).every((s) => s.tags.M2P_LINE) &&
+      /The code behind this slide/.test(document.querySelector("#slide-step").textContent), { timeout: 60000 }, rUid);
+    ok("a deck made before per-slide code gets each slide's line, stored on the slides, and shows per-slide code", true);
+
     await select("no-such-slide");
     await page.waitForFunction(() => !document.querySelector("#slide-empty").classList.contains("hidden"), { timeout: 30000 });
     ok("a slide without an animation shows the empty state", true);

@@ -386,3 +386,180 @@ def test_data_files_travel_and_old_decks_repair(tmp_path, monkeypatch):
     assert fixed["M2P_DEPS_GZ_B64"] == tags["M2P_DEPS_GZ_B64"] and fixed["M2P_FILES_GZ_B64"] == tags["M2P_FILES_GZ_B64"]
     light = repair(old, [src], tmp_path / "light.pptx", say=lambda *a: None, files=False)
     assert light["repaired"] == 1 and "M2P_FILES_GZ_B64" not in _tags_of(tmp_path / "light.pptx")
+
+
+def _tag_parts(pptx: Path) -> list[dict]:
+    import zipfile
+
+    from lxml import etree
+
+    z = zipfile.ZipFile(pptx)
+    ns = "{http://schemas.openxmlformats.org/presentationml/2006/main}tag"
+    return [
+        {t.get("name"): t.get("val") for t in etree.fromstring(z.read(n)).iter(ns)}
+        for n in sorted(z.namelist())
+        if re.fullmatch(r"ppt/tags/tag\d+\.xml", n)
+    ]
+
+
+@pytest.mark.parametrize("kind", ["code", "preset"])
+def test_repair_adds_each_slides_line(tmp_path, kind):
+    """Decks made before 0.3.0 have no M2P_LINE, so Live code showed the whole file; repair puts it back."""
+    import base64
+    import zipfile
+
+    from m2p_helper.repair import repair
+
+    spec = (
+        {"kind": "code", "source": LINES_SCENE, "options": {"preview": "none"}}
+        if kind == "code"
+        else {"kind": "preset", "preset": "riemann_sum", "values": {}, "options": {"preview": "none"}}
+    )
+    deck = tmp_path / "deck.pptx"
+    deck.write_bytes(base64.b64decode(_run(spec)["pptx_b64"]))
+    want = [(p.get("M2P_PLAY"), p.get("M2P_LINE")) for p in _tag_parts(deck)]
+    assert any(line for _, line in want)
+    old = tmp_path / "old.pptx"
+    with zipfile.ZipFile(deck) as zin, zipfile.ZipFile(old, "w") as zout:
+        for item in zin.infolist():
+            zout.writestr(item, re.sub(rb'<p:tag name="M2P_LINE" val="[^"]*"/>', b"", zin.read(item.filename)))
+    assert not any(p.get("M2P_LINE") for p in _tag_parts(old))
+    report = repair(old, [], tmp_path / "fixed.pptx", say=lambda *a: None)
+    assert report == {"repaired": 1, "unchanged": 0, "failed": 0, "skipped": 0}
+    assert [(p.get("M2P_PLAY"), p.get("M2P_LINE")) for p in _tag_parts(tmp_path / "fixed.pptx")] == want
+    again = repair(tmp_path / "fixed.pptx", [], tmp_path / "again.pptx", say=lambda *a: None)
+    assert again["unchanged"] == 1 and again["repaired"] == 0
+
+
+LINES_SCENE = """from manim import *
+
+
+class TwoSteps(Scene):
+    def construct(self):
+        d = Dot()
+        self.play(FadeIn(d))
+        self.next_slide()
+        self.play(d.animate.shift(RIGHT))
+"""
+
+
+def test_jobs_report_lines_and_progress():
+    seen = []
+    out = engine.run(
+        {"kind": "code", "source": LINES_SCENE, "options": {"preview": "none"}}, lambda s, f=None: seen.append(s)
+    )
+    assert out["lines"][:1] == [7] and 9 in out["lines"]
+    assert "recording:1" in seen and any(s.startswith("compiling:") for s in seen)
+
+
+def test_helper_keeps_answering_with_an_idle_connection(tmp_path):
+    """One connection that opens and never speaks must not freeze the helper (it did the TLS handshake
+    inside accept(), on the one thread that serves everyone)."""
+    import contextlib
+    import socket
+    import ssl
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from m2p_helper import certs, server
+
+    paths = certs.ensure(tmp_path / "certs")
+    port = 8791
+    ready = threading.Event()
+    threading.Thread(
+        target=server.serve,
+        kwargs={"port": port, "workers": 1, "cert": paths["cert"], "key": paths["key"], "ready_event": ready},
+        daemon=True,
+    ).start()
+    assert ready.wait(30)
+    ctx = ssl.create_default_context(cafile=str(paths["ca"]))
+
+    def ask() -> float:
+        t = time.time()
+        with contextlib.suppress(urllib.error.HTTPError):  # no token: still an answer
+            urllib.request.urlopen(f"https://localhost:{port}/api/health", context=ctx, timeout=5).read()
+        return time.time() - t
+
+    assert ask() < 3
+    idle = socket.create_connection(("127.0.0.1", port))
+    try:
+        time.sleep(0.3)
+        assert ask() < 3
+    finally:
+        idle.close()
+
+
+def test_vscode_extension_package(tmp_path):
+    import json
+    import zipfile
+
+    from lxml import etree
+
+    from m2p_helper import __version__
+    from m2p_helper.vscode_ext import build_vsix
+
+    z = zipfile.ZipFile(build_vsix(tmp_path / "ext.vsix"))
+    assert sorted(z.namelist()) == sorted(
+        ["[Content_Types].xml", "extension.vsixmanifest", "extension/package.json", "extension/extension.js"]
+    )
+    pkg = json.loads(z.read("extension/package.json"))
+    ident = etree.fromstring(z.read("extension.vsixmanifest")).find(".//{*}Identity")
+    assert pkg["version"] == ident.get("Version") == __version__.split("+")[0]
+    assert (ident.get("Publisher"), ident.get("Id")) == (pkg["publisher"], pkg["name"])
+
+
+def test_editor_open_from_extension_heartbeats(tmp_path):
+    import json
+    import os
+    import time
+
+    from m2p_helper.live import LiveFolder
+
+    live = LiveFolder(tmp_path / "live")
+    live.ensure()
+    assert live.editor_open("a.py") is None  # no extension: can't tell
+    beats = tmp_path / "live" / ".open"
+    beats.mkdir()
+    assert live.editor_open("a.py") is False  # extension, no VS Code window
+    (beats / "1.json").write_text(json.dumps({"t": 0, "open": ["a.py"]}))
+    (beats / "2.json").write_text(json.dumps({"t": 0, "open": ["b.py"]}))
+    assert live.editor_open("a.py") is True and live.editor_open("c.py") is False
+    old = time.time() - 30
+    os.utime(beats / "1.json", (old, old))  # that window closed (or VS Code quit) without saying so
+    assert live.editor_open("a.py") is False
+    settings = json.loads((tmp_path / "live/.vscode/settings.json").read_text())
+    assert settings["files.exclude"][".open"] is True
+
+
+def test_ribbon_refresh_clears_cache_and_keeps_other_addins(tmp_path, monkeypatch):
+    from m2p_helper import ribbon
+
+    cont = tmp_path / "Containers"
+    wef = cont / "com.microsoft.Powerpoint/Data/Documents/wef"
+    cache = cont / "com.microsoft.Powerpoint/Data/Library/Application Support/Microsoft/Office/16.0/Wef"
+    for d in (wef, cache / "abc"):
+        d.mkdir(parents=True)
+    (wef / "someone_else.xml").write_text("<OfficeApp/>")
+    (wef / ribbon.OURS).write_text("old tab")
+    (cache / "abc" / "manifest.cached").write_text("old tab")
+    monkeypatch.setattr(ribbon, "OS", "mac")
+    monkeypatch.setattr(ribbon, "CONTAINERS", cont)
+    monkeypatch.setattr(ribbon, "MAC_WEF", wef)
+    manifest = tmp_path / "manifest.xml"
+    manifest.write_text("new tab")
+    home = tmp_path / "home"
+    home.mkdir()
+    said = []
+
+    monkeypatch.setattr(ribbon, "powerpoint_running", lambda: True)
+    assert ribbon.refresh(manifest, home, say=said.append) is False  # never while PowerPoint is open
+    assert (cache / "abc").exists() and "Quit PowerPoint" in said[-1]
+
+    monkeypatch.setattr(ribbon, "powerpoint_running", lambda: False)
+    assert ribbon.refresh(manifest, home, say=said.append) is True
+    assert not any(cache.iterdir())
+    assert (wef / "someone_else.xml").read_text() == "<OfficeApp/>" and (wef / ribbon.OURS).read_text() == "new tab"
+    (cache / "x").mkdir()
+    assert ribbon.refresh(manifest, home, say=said.append) and (cache / "x").exists()  # unchanged: left alone

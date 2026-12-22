@@ -19,9 +19,23 @@ from multiprocessing.connection import wait
 from pathlib import Path
 
 RECYCLE = 25
-JOB_TIMEOUT_S = 600
+STALL_S = 300  # a job with no progress for this long is stuck (an endless loop in the code?)
+MAX_JOB_S = 3600  # and no job runs longer than this, progress or not
 KEEP_JOBS = 200
 CACHE_MB = 400
+TEX_CACHE_MB = 200
+
+
+def _trim(folder: Path, pattern: str, limit_mb: int) -> None:
+    """Delete the least recently used files until the folder is under the limit."""
+    try:
+        files = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        while files and total > limit_mb * 1024 * 1024:
+            total -= files[0].stat().st_size
+            files.pop(0).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _worker_main(conn, user_dir: str):
@@ -101,6 +115,7 @@ class Job:
         self.error: dict | None = None
         self.created = time.time()
         self.started = self.finished = None
+        self.heard = 0.0  # when the worker last reported progress
         self.cached = False
         self.group = spec.get("group")  # e.g. "preview:<pane>" -- a newer job supersedes older queued ones
 
@@ -127,6 +142,7 @@ class JobManager:
         self.user_dir = user_dir or (Path.home() / ".manim2pptx" / "presets")
         self.cache_dir = cache_dir or (Path.home() / ".manim2pptx" / "cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        _trim(self.cache_dir / "tex", "*.svg", TEX_CACHE_MB)  # compiled LaTeX kept between jobs (engine.py)
         self.n = max(1, workers)
         self.lock = threading.RLock()
         self.workers: list[_Worker] = []
@@ -230,6 +246,7 @@ class JobManager:
                 job = self.queue.pop(0)
                 w.job = job.id
                 job.state, job.stage, job.started = "running", "starting", time.time()
+                job.heard = job.started
                 try:
                     w.conn.send((job.id, job.spec))
                 except Exception:  # noqa: BLE001
@@ -241,8 +258,15 @@ class JobManager:
                 self._replace(w, "the worker crashed (out of memory?)")
             elif w.job:
                 job = self.jobs.get(w.job)
-                if job and job.started and time.time() - job.started > JOB_TIMEOUT_S:
-                    self._replace(w, f"the job took longer than {JOB_TIMEOUT_S // 60} minutes and was stopped")
+                now = time.time()
+                if job and job.started and now - job.heard > STALL_S:
+                    self._replace(
+                        w,
+                        f"the animation made no progress for {STALL_S // 60} minutes (at: {job.stage}) and was "
+                        "stopped; check the code for a loop that never ends",
+                    )
+                elif job and job.started and now - job.started > MAX_JOB_S:
+                    self._replace(w, f"the job ran for over {MAX_JOB_S // 60} minutes and was stopped")
 
     def _replace(self, w: _Worker, why: str):
         with self.lock:
@@ -263,21 +287,25 @@ class JobManager:
             job = self.jobs.get(job_id)
             if kind == "progress":
                 if job and job.state == "running":
+                    job.heard = time.time()
                     job.stage = payload.get("stage", job.stage)
                     if payload.get("progress") is not None:
                         job.progress = float(payload["progress"])
                 return
+            store = False
             if job and job.state == "running":
                 job.finished = time.time()
                 if kind == "done":
                     job.state, job.stage, job.progress, job.result = "done", "done", 1.0, payload
-                    self._cache_put(job.key, payload)
+                    store = True
                 else:
                     job.state, job.stage, job.error = "error", "error", payload
             w.job = None
             w.served += 1
             if w.served >= RECYCLE:
                 self._replace(w, "")
+        if store:  # writing to disk can take a moment: not while holding the lock that every poll needs
+            self._cache_put(job.key, payload)
 
     # ------------------------------------------------------------------ cache
     def _cache_get(self, key: str) -> dict | None:
@@ -298,17 +326,14 @@ class JobManager:
         return None
 
     def _cache_put(self, key: str, result: dict):
-        self.mem_cache[key] = result
-        while len(self.mem_cache) > 40:
-            self.mem_cache.popitem(last=False)
+        with self.lock:
+            self.mem_cache[key] = result
+            while len(self.mem_cache) > 40:
+                self.mem_cache.popitem(last=False)
         if "pptx_b64" not in result:  # previews stay in memory only
             return
         try:
             (self.cache_dir / f"{key}.json").write_text(json.dumps(result))
-            files = sorted(self.cache_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
-            total = sum(p.stat().st_size for p in files)
-            while files and total > CACHE_MB * 1024 * 1024:
-                total -= files[0].stat().st_size
-                files.pop(0).unlink(missing_ok=True)
         except OSError:
-            pass
+            return
+        _trim(self.cache_dir, "*.json", CACHE_MB)

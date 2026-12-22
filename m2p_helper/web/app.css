@@ -148,4 +148,3 @@ textarea.code[readonly] { opacity: .75; }
 .m2p-editor[data-for="code-editor"] { height: 340px; }
 .m2p-editor[data-for="slide-editor"] { min-height: 160px; max-height: 420px; }
 .m2p-editor[data-for="slide-values"] { max-height: 170px; margin-top: 4px; }
-#slide-pending { font-size: 12px; border: 1px dashed var(--line); border-radius: var(--radius); padding: 10px; margin: 6px 0; }

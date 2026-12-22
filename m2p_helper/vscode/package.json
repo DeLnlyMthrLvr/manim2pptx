@@ -1,0 +1,12 @@
+{
+  "name": "manim2pptx-live",
+  "displayName": "manim2pptx Live code",
+  "description": "Lets the manim2pptx PowerPoint add-in know when you are editing a slide's code here, so it can show the code again when you stop.",
+  "version": "0.4.0",
+  "publisher": "manim2pptx",
+  "license": "GPL-3.0-or-later",
+  "engines": { "vscode": "^1.67.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js"
+}

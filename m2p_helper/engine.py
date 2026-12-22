@@ -48,6 +48,47 @@ def _configure(aspect: float, work: Path):
     config.verbosity = "ERROR"
     config.progress_bar = "none"
     config.write_to_movie = False
+    _share_tex_cache()
+
+
+TEX_CACHE = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx")) / "cache" / "tex"
+_tex_cache_on = False
+
+
+def _share_tex_cache():
+    """Keep compiled LaTeX between jobs. Each job has its own media folder (Manim deletes its LaTeX
+    intermediates there as it goes, so workers can't share one), which used to mean compiling every formula
+    again on every Update: a scene that redraws a formula each frame spent most of a minute in LaTeX. Finished
+    SVGs now go to a shared cache, keyed by Manim's own hash of the full LaTeX source, written atomically."""
+    global _tex_cache_on
+    if _tex_cache_on:
+        return
+    import shutil
+
+    import manim.mobject.text.tex_mobject as tex_mobject
+    import manim.utils.tex_file_writing as tfw
+
+    original = tfw.tex_to_svg_file
+
+    def tex_to_svg_file(expression, environment=None, tex_template=None):
+        tex_file = tfw.generate_tex_file(expression, environment, tex_template)
+        shared = TEX_CACHE / (tex_file.stem + ".svg")
+        local = tex_file.with_suffix(".svg")
+        if not local.exists() and shared.exists():
+            with contextlib.suppress(OSError):
+                shutil.copyfile(shared, local)
+                os.utime(shared)  # recently used: kept when the cache is trimmed
+        svg = original(expression, environment, tex_template)
+        if not shared.exists():
+            with contextlib.suppress(OSError):
+                TEX_CACHE.mkdir(parents=True, exist_ok=True)
+                tmp = shared.with_name(f"{shared.stem}.{os.getpid()}.tmp")
+                shutil.copyfile(svg, tmp)
+                os.replace(tmp, shared)
+        return svg
+
+    tfw.tex_to_svg_file = tex_mobject.tex_to_svg_file = tex_to_svg_file
+    _tex_cache_on = True
 
 
 def presets_module():
@@ -158,7 +199,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         values: {...}              parameter values
         theme: {...}               Theme fields (optional)
         options: {pacing, mode, slide_w, slide_h, fps, preview: none|still|animation, compile: bool}
-    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "timings"}"""
+    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "lines", "timings"}"""
     from manim2pptx import CompileOptions, compile_scene, record_scene
     from manim2pptx.drawingml import Frame
     from manim2pptx.overlay import title_overlay
@@ -219,7 +260,14 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     progress("recording", 0.1)
     try:
         folders = getattr(cls, "_m2p_folders", []) if spec.get("kind") == "code" else []
-        ir = record_scene(cls, fps=fps, params=params, dep_folders=folders)
+        # progress keeps moving on long scenes (the job manager stops a job only when it goes quiet)
+        ir = record_scene(
+            cls,
+            fps=fps,
+            params=params,
+            dep_folders=folders,
+            on_play=lambda n: progress(f"recording:{n}", 0.1 + 0.5 * (1 - 0.93**n)),
+        )
     except JobError:
         raise
     except ValueError as e:
@@ -232,6 +280,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         raise _recording_error(e, spec.get("kind", "preset")) from e
     t_rec = time.time()
     out: dict = {"values": {k: v for k, v in values.items() if not k.startswith("_")}, "warnings": list(ir.warnings)}
+    out["lines"] = [p.line for p in ir.plays]  # play index -> line of code that called it (Live code, old slides)
 
     if preview in ("still", "animation"):
         from . import preview as pv
@@ -275,6 +324,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
             auto_start=True,
             extra_tags=extra,
             embed_source=spec.get("kind") == "code",
+            on_play=lambda i, n: progress(f"compiling:{i + 1}/{n}", 0.75 + 0.2 * i / max(1, n)),
         )
         out["pptx_b64"] = base64.b64encode(pptx.read_bytes()).decode("ascii")
         out["report"] = {

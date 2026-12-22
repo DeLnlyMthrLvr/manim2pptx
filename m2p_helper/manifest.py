@@ -106,6 +106,21 @@ def build_manifest(base_url: str, catalog: dict) -> str:
         )
     )
     groups = [
+        group(
+            "Live",
+            "Live code",
+            "live",
+            [
+                button(
+                    "SlideCode",
+                    "Live code",
+                    "The code behind the slide in view, as you move through the deck: edit it, or open it in VS Code, "
+                    "and update its slides in place.",
+                    "live",
+                    "showSlide",
+                )
+            ],
+        ),
         group("Anim", "Animations", "gallery", g1),
         group("More", "More", "code", g2),
         group(
@@ -113,13 +128,6 @@ def build_manifest(base_url: str, catalog: dict) -> str:
             "Edit",
             "edit",
             [
-                button(
-                    "SlideCode",
-                    "Slide code",
-                    "Show the code of the animation on the slide in view; edit it and update its slides in place.",
-                    "code",
-                    "showSlide",
-                ),
                 button(
                     "EditSel",
                     "Edit selected",

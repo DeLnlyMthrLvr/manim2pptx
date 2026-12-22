@@ -25,12 +25,19 @@ const PANEL = Math.random().toString(36).slice(2, 10);
 const GROUP_ORDER = ["Basic", "Custom", "Style", "Camera", "Timing", "Advanced", "Slide"];
 const STAGES = { queued: "Waiting for a worker…", starting: "Starting…", preparing: "Preparing…", recording: "Recording the animation…",
                  preview: "Drawing the preview…", compiling: "Building slides…", done: "Done" };
+/** What a job is doing, for a button or status line: "recording:5" -> "Recording step 5…". */
+function stageText(stage, other = "Working…") {
+  const [name, at] = String(stage || "").split(":");
+  if (at && name === "recording") return `Recording step ${at}…`;
+  if (at && name === "compiling") return `Building slides, step ${at}…`;
+  return STAGES[name] || other;
+}
 
 const App = {
   catalog: null, byId: {}, preset: null, values: {}, errors: {}, editing: null,
   studio: false, deckTheme: null, slide: null, previewCtl: null, busy: false,
   sv: { uid: null, scene: null, original: "", sceneName: null, keep: 0, selKey: null, syncing: false,
-        mode: "step", edits: new Map(), allText: null, region: null, link: null },
+        mode: "step", edits: new Map(), allText: null, region: null, link: null, base: "", map: null },
 
   // ------------------------------------------------------------------ start-up
   async init() {
@@ -394,7 +401,7 @@ const App = {
     const spec = { ...this.spec({ preview: mode, compile: false }), group: `${PANEL}:preview` };
     this.busyStage(true, mode === "animation" ? "Rendering the animation…" : "Rendering preview…");
     try {
-      const job = await API.run(spec, (j) => { if (mode === "animation") this.busyStage(true, `${STAGES[j.stage] || j.stage}`); }, { signal: ctl.signal });
+      const job = await API.run(spec, (j) => { if (mode === "animation") this.busyStage(true, stageText(j.stage, j.stage)); }, { signal: ctl.signal });
       if (ctl !== this.previewCtl) return;
       const r = job.result;
       this.showErrors({});
@@ -428,7 +435,7 @@ const App = {
     const fill = bar.firstElementChild;
     this.insertCtl = new AbortController();
     try {
-      const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = STAGES[j.stage] || "Working…"; },
+      const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = stageText(j.stage); },
         { signal: this.insertCtl.signal });
       button.textContent = this.studio ? "Preparing download…" : "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
@@ -533,6 +540,9 @@ const App = {
   // The code is split into regions: the values (PARAMS) and the step behind the slide in view (the lines
   // between the click points around it). Edits are kept per region of the code as it was loaded, so moving
   // between slides of one animation keeps them; Update puts the whole file back together.
+  // sv.original is the code on the slides; sv.base the code the regions refer to: the same, unless the file
+  // changed as a whole (saved in VS Code, or edits reaching into other slides' code). Then sv.map says where
+  // each line of the slides' code went, so each slide still shows its own lines.
   bindSlide() {
     const ed = $("#slide-editor"), vals = $("#slide-values");
     ed.addEventListener("input", () => {
@@ -561,7 +571,7 @@ const App = {
   fullSource() {
     const sv = this.sv;
     if (sv.allText !== null) return sv.allText;
-    const lines = sv.original.split("\n");
+    const lines = sv.base.split("\n");
     const regions = [];
     sv.edits.forEach((text, key) => {
       const r = key === "values" ? paramsRegion(lines) : parseKey(key);
@@ -571,6 +581,18 @@ const App = {
       lines.splice(r.start, r.end - r.start, ...reindent(r.text, indentOf(lines, r.start, r.end)).split("\n"));
     });
     return lines.join("\n");
+  },
+  /** The code changed as a whole: regions now refer to `text`; edits so far are part of it. */
+  rebase(text) {
+    const sv = this.sv;
+    Object.assign(sv, { base: text, map: text === sv.original ? null : lineMap(sv.original.split("\n"), text.split("\n")),
+                        edits: new Map(), allText: null, mode: "step" });
+  },
+  /** A line (1-based) of the slides' code, in the code as it is now: 0 if it is gone. */
+  toBase(line) {
+    const sv = this.sv;
+    if (!line || !sv.map) return line;
+    return mapLine(sv.map, line - 1, sv.base.split("\n").length) + 1;
   },
   /** Unsaved: the code differs from the slides', or a helper module was edited (in VS Code). */
   isDirty() {
@@ -585,7 +607,7 @@ const App = {
     if (!dirty) $("#slide-moved").classList.add("hidden");
   },
   revertSlide() {
-    Object.assign(this.sv, { edits: new Map(), allText: null, mode: "step" });
+    this.rebase(this.sv.original);
     $("#slide-error").classList.add("hidden");
     this.renderSlideCode();
     this.slideDirty();
@@ -651,7 +673,8 @@ const App = {
     $("#slide-stage").classList.add("hidden");
     $("#slide-name").textContent = sc.values.title || sc.name;
     $("#slide-form").classList.toggle("hidden", sc.kind !== "preset");
-    this.sv.original = "";
+    this.sv.original = this.sv.base = "";
+    this.sv.map = null;
     this.sv.deps = {};
     this.sv.files = {};
     this.sv.depsSaved = "{}";
@@ -675,8 +698,31 @@ const App = {
       $("#slide-error").textContent = e.message;
       $("#slide-error").classList.remove("hidden");
     }
+    this.rebase(this.sv.original);
     this.renderSlideCode();
     this.slideDirty();
+    if (this.sv.original && !sc.slides.some((x) => x.line)) this.findLines(sc);
+  },
+  /** Slides made before per-slide code carry no line numbers: run the code once, quickly, to learn which line
+   *  made each step, and store them on the slides so this happens only once. */
+  async findLines(sc) {
+    $("#slide-step").textContent = "Finding the code behind each slide…";
+    try {
+      const spec = sc.kind === "preset"
+        ? { kind: "preset", preset: sc.preset, values: sc.values, theme: this.sceneTheme(sc), options: {} }
+        : this.slideSpec({});
+      spec.options = { ...spec.options, preview: "none", compile: false, fps: 2 };
+      spec.source = sc.kind === "preset" ? undefined : this.sv.original; // the slides' code, not unsaved edits
+      const job = await API.run(spec);
+      const lines = job.result.lines || [];
+      const entries = sc.slides.filter((x) => x.play >= 0 && lines[x.play]).map((x) => ({ id: x.id, key: "M2P_LINE", value: lines[x.play] }));
+      if (!entries.length || this.sv.uid !== sc.uid) return;
+      entries.forEach((e) => { sc.slides.find((x) => x.id === e.id).line = Number(e.value); });
+      await PPT.setTags(entries).catch(() => {}); // remembered in the deck; next time it's instant
+      if (this.sv.uid === sc.uid && !this.isDirty()) this.renderSlideCode();
+    } catch (e) {
+      $("#slide-step").textContent = "Made before per-slide code, and running it to find each slide's lines failed: " + e.message;
+    }
   },
   /** The line of code behind the slide in view (a slide without one, like the opening state, uses the next). */
   activeLine() {
@@ -685,55 +731,52 @@ const App = {
     for (let i = this.sv.keep; i >= 0; i--) if (sl[i] && sl[i].line) return sl[i].line;
     return 0;
   },
-  /** Show the code behind the slide in view. Modes: "step" (that slide's lines), "whole" (slides made before
-   *  per-slide code carry no line, so the whole animation shows), "pending" (the file changed as a whole, in
-   *  VS Code or by edits reaching into other slides' code: shown again after Update). */
+  /** Show the code behind the slide in view. Modes: "step" (that slide's lines) and "whole" (slides made
+   *  before per-slide code carry no line, or the slide's line is gone from the edited code: the whole file). */
   renderSlideCode() {
     const sv = this.sv, E = this.ed;
-    const lines = sv.original.split("\n");
+    let lines = sv.base.split("\n");
     E.slide.setReadOnly(!!sv.link);
     E.values.setReadOnly(!!sv.link);
-    const line = this.activeLine();
-    const others = [...new Set((sv.scene ? sv.scene.slides : []).map((x) => x.line).filter((x) => x && x !== line))];
-    let pending = sv.mode === "pending" && sv.allText !== null && sv.allText !== sv.original;
-    sv.region = pending ? null : stepRegion(lines, line, others);
+    const own = this.activeLine();
+    let line = this.toBase(own);
+    const othersOf = (l) => [...new Set((sv.scene ? sv.scene.slides : []).map((x) => this.toBase(x.line))
+      .filter((x) => x && x !== l))];
+    sv.region = sv.allText === null && line ? stepRegion(lines, line, othersOf(line)) : null;
     if (sv.region) {
       const clash = [...sv.edits.keys()].filter((k) => k !== "values").map(parseKey)
         .some((r) => r && r.start < sv.region.end && sv.region.start < r.end && !(r.start === sv.region.start && r.end === sv.region.end));
-      if (clash) { // edits on another slide overlap this one's lines: no safe way to show both separately
-        Object.assign(sv, { allText: this.fullSource(), edits: new Map(), region: null, mode: "pending", pendingFrom: "edits" });
-        pending = true;
+      if (clash) { // edits on another slide overlap this one's lines: they become the code, and regions follow
+        this.rebase(this.fullSource());
+        lines = sv.base.split("\n");
+        line = this.toBase(own);
+        sv.region = line ? stepRegion(lines, line, othersOf(line)) : null;
       }
     }
-    if (!pending && !sv.region) sv.mode = "whole";
-    else if (sv.region) sv.mode = "step";
+    sv.mode = sv.region ? "step" : "whole";
     // values: the PARAMS block, if the code has one
-    const pr = pending || sv.mode === "whole" ? null : paramsRegion(lines);
-    $("#slide-values-box").classList.toggle("hidden", !pr);
+    const pr = sv.mode === "whole" ? null : paramsRegion(lines);
+    const inVS = !!sv.link; // while linked, the code is edited in VS Code only
+    $("#slide-values-box").classList.toggle("hidden", !pr || inVS);
     if (pr) {
       E.values.load(sv.edits.has("values") ? sv.edits.get("values") : dedent(lines.slice(pr.start, pr.end)));
       E.values.setFirstLine(pr.start + 1);
     }
-    const inVS = !!sv.link; // while linked, the code is edited in VS Code only
-    if (inVS) $("#slide-values-box").classList.add("hidden");
-    $("#slide-code-wrap").classList.toggle("hidden", pending || inVS);
-    $("#slide-pending").classList.toggle("hidden", !pending || inVS);
+    $("#slide-code-wrap").classList.toggle("hidden", inVS);
+    const changed = sv.base !== sv.original ? " · with changes not on the slides yet" : "";
     if (inVS) {
-      $("#slide-step").textContent = "The code is open in VS Code. It shows here again when you press Stop or close VS Code.";
-    } else if (pending) {
-      $("#slide-step").textContent = "";
-      $("#slide-pending").textContent = sv.pendingFrom === "vscode"
-        ? "Changes made in VS Code are not on the slides yet. Update slides applies them; Revert drops them."
-        : "Your edits reach into the code of other slides. Update slides to apply them; this slide's code shows here again after that.";
+      $("#slide-step").textContent = "The code is open in VS Code. It shows here again when you close it there, or press Stop.";
     } else if (sv.region) {
       sv.region.key = `${sv.region.start}:${sv.region.end}`;
       E.slide.load(sv.edits.has(sv.region.key) ? sv.edits.get(sv.region.key) : dedent(lines.slice(sv.region.start, sv.region.end)));
       E.slide.setFirstLine(sv.region.start + 1);
-      $("#slide-step").textContent = `The code behind this slide · lines ${sv.region.start + 1}–${sv.region.end}`;
+      $("#slide-step").textContent = `The code behind this slide · lines ${sv.region.start + 1}–${sv.region.end}${changed}`;
     } else {
       E.slide.load(this.fullSource());
       E.slide.setFirstLine(1);
-      $("#slide-step").textContent = "Made before per-slide code: this is the whole animation. After one Update, each slide shows only its own code.";
+      $("#slide-step").textContent = own
+        ? `This slide's line was changed, so here is the whole animation${changed}.`
+        : "Made before per-slide code: this is the whole animation.";
     }
   },
   slideSpec(extra) {
@@ -770,14 +813,15 @@ const App = {
     bar.classList.remove("hidden");
     try {
       const job = await API.run(this.slideSpec({ preview: "none" }),
-        (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = STAGES[j.stage] || "Working…"; });
+        (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = stageText(j.stage); });
       btn.textContent = "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
       await PPT.replace(sc, pptx_b64, this.sv.keep);
       fill.style.width = "100%";
       this.sv.original = this.fullSource();
+      this.rebase(this.sv.original);
       this.sv.depsSaved = JSON.stringify(this.sv.deps || {});
-      Object.assign(this.sv, { uid: null, selKey: null, edits: new Map(), allText: null, linkCarry: !!this.sv.link });
+      Object.assign(this.sv, { uid: null, selKey: null, linkCarry: !!this.sv.link });
       this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
     } catch (e) {
       err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
@@ -792,11 +836,11 @@ const App = {
   },
 
   // ------------------------------------------------------------------ VS Code link
-  /** The line in the code as edited so far that matches a line of the code as loaded. */
-  editedLine(line) {
+  /** A line of sv.base (1-based) in the code with the panel's edits put in (what VS Code gets). */
+  editedBaseLine(line) {
     let delta = 0;
     this.sv.edits.forEach((text, key) => {
-      const r = key === "values" ? paramsRegion(this.sv.original.split("\n")) : parseKey(key);
+      const r = key === "values" ? paramsRegion(this.sv.base.split("\n")) : parseKey(key);
       if (r && r.end <= line - 1) delta += text.split("\n").length - (r.end - r.start);
     });
     return line + delta;
@@ -805,13 +849,14 @@ const App = {
     const sc = this.sv.scene;
     if (!sc) return;
     try {
-      const line = this.sv.region ? this.editedLine(this.sv.region.start + 1) : 1;
+      const line = this.sv.region ? this.editedBaseLine(this.sv.region.start + 1) : 1;
       const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps });
       this.sv.link = { file: r.file, path: r.path, mtime: r.mtime, line };
       this.sv.deps = { ...this.sv.deps, ...(r.deps || {}) }; // a helper already in the folder may hold your edits
       $("#slide-error").classList.add("hidden");
-      if (r.source !== this.sv.original) Object.assign(this.sv, { allText: r.source, edits: new Map(), mode: "pending", pendingFrom: "vscode" }); // panel edits went into the file
+      if (r.source !== this.fullSource()) this.rebase(r.source); // a file already there with your edits from before
       this.sv.link.sawRunning = r.vscode === true;
+      this.sv.link.sawOpen = r.editor === true;
       $("#slide-link-file").textContent = r.path;
       $("#slide-link-note").innerHTML = (r.opened ? "" :
         ` VS Code was not found, so open this file in it yourself (or <a href="${esc(r.url)}">try this link</a>).`) +
@@ -833,43 +878,64 @@ const App = {
     this.renderSlideCode();
     this.slideDirty();
   },
+  /** Has the person stopped editing in VS Code? The VS Code extension says which live files are open in a
+   *  tab: once this one was, closing its tab, its window or VS Code means done. Without the extension (not
+   *  installed yet, or a window that hasn't loaded it), the best sign is VS Code no longer running.
+   *  Two readings in a row, so a tab that VS Code closes and reopens doesn't count. */
+  stoppedEditing(link, r) {
+    if (r.editor === true) link.sawOpen = true;
+    if (r.vscode === true) link.sawRunning = true;
+    const stopped = link.sawOpen ? r.editor === false : (r.vscode === false && link.sawRunning);
+    link.stopReads = stopped ? (link.stopReads || 0) + 1 : 0;
+    return link.stopReads >= 2;
+  },
+  stopMessage(link) {
+    return link.sawOpen ? "You closed the file in VS Code, so the code is back here." : "VS Code was closed, so the code is back here.";
+  },
   /** A save in VS Code: take the file's code and, with Update on save, update the slides. */
   async pollVSCode() {
     const link = this.sv.link;
     if (!link || this.busy || this.sv.polling) return;
     this.sv.polling = true;
     try {
-      const r = await API.liveFile(link.file, Object.keys(this.sv.deps || {}));
-      if (r.vscode === true) link.sawRunning = true;
-      const closed = r.vscode === false && link.sawRunning; // VS Code was open and now isn't
-      if (r.mtime === link.mtime) { if (closed) this.unlinkVSCode("VS Code was closed, so the code is back here."); return; }
-      link.mtime = r.mtime;
-      const deps = { ...this.sv.deps, ...(r.deps || {}) };
-      const depsChanged = JSON.stringify(deps) !== JSON.stringify(this.sv.deps || {});
-      if (r.source === this.fullSource() && !depsChanged) return;
-      this.sv.deps = deps;
-      if (r.source !== this.fullSource()) Object.assign(this.sv, { allText: r.source, mode: "pending", pendingFrom: "vscode" });
-      this.renderSlideCode();
-      this.slideDirty();
-      if ($("#slide-autoupdate").checked) await this.updateSlide();
-      if (closed) this.unlinkVSCode("VS Code was closed, so the code is back here.");
-    } catch (e) {
-      this.notice("The VS Code file is gone: " + esc(e.message), "bad");
-      this.unlinkVSCode();
+      let r;
+      try {
+        r = await API.liveFile(link.file, Object.keys(this.sv.deps || {}));
+      } catch (e) {
+        if (e.status === 404) { this.notice("The VS Code file is gone: " + esc(e.message), "bad"); this.unlinkVSCode(); }
+        return; // the helper was busy or restarting: ask again in a second
+      }
+      if (link !== this.sv.link) return;
+      const stopped = this.stoppedEditing(link, r);
+      if (r.mtime !== link.mtime) {
+        link.mtime = r.mtime;
+        const deps = { ...this.sv.deps, ...(r.deps || {}) };
+        const depsChanged = JSON.stringify(deps) !== JSON.stringify(this.sv.deps || {});
+        if (r.source !== this.fullSource() || depsChanged) {
+          this.sv.deps = deps;
+          if (r.source !== this.fullSource()) this.rebase(r.source);
+          this.renderSlideCode();
+          this.slideDirty();
+          if ($("#slide-autoupdate").checked) await this.updateSlide();
+        }
+      }
+      if (stopped && link === this.sv.link) this.unlinkVSCode(this.stopMessage(link));
     } finally { this.sv.polling = false; }
   },
   /** With Follow slides on, VS Code shows the animation and the lines behind the slide in view. */
   async followInVSCode() {
     const sc = this.sv.scene, link = this.sv.link;
     if (!sc || !link) return;
-    const line = this.sv.region ? this.editedLine(this.sv.region.start + 1) : 1;
+    const line = this.sv.region ? this.editedBaseLine(this.sv.region.start + 1) : 1;
     const key = `${sc.uid}:${line}`;
     if (key === link.shown) return;
     link.shown = key;
     try {
       const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps,
                                      open: "if-running" }); // follow, but never relaunch a VS Code you closed
+      if (link !== this.sv.link) return;
       if (r.vscode === false && link.sawRunning) return this.unlinkVSCode("VS Code was closed, so the code is back here.");
+      if (r.file !== link.file) Object.assign(link, { sawOpen: r.editor === true, stopReads: 0 }); // another animation's file
       Object.assign(link, { file: r.file, path: r.path, mtime: r.mtime });
       this.sv.deps = { ...this.sv.deps, ...(r.deps || {}) };
       $("#slide-link-file").textContent = r.path;
@@ -1136,3 +1202,36 @@ async function gunzipB64(b64) {
 
 window.App = App;
 document.addEventListener("DOMContentLoaded", () => App.init());
+
+/** For each line of a, its index in b, or -1: the lines both share, in order (a longest common subsequence;
+ *  the middle part that differs is compared only up to a size, else its lines count as changed). */
+function lineMap(a, b) {
+  const m = new Array(a.length).fill(-1);
+  let s = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) { m[s] = s; s++; }
+  let ea = a.length, eb = b.length;
+  while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; m[ea] = eb; }
+  const n = ea - s, k = eb - s;
+  if (n && k && n * k <= 4e6) {
+    const L = Array.from({ length: n + 1 }, () => new Int32Array(k + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = k - 1; j >= 0; j--) {
+      L[i][j] = a[s + i] === b[s + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    }
+    let i = 0, j = 0;
+    while (i < n && j < k) {
+      if (a[s + i] === b[s + j]) { m[s + i] = s + j; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+    }
+  }
+  return m;
+}
+/** Where line i of a (0-based) is in b: the same line, or for a changed line the same place in the changed
+ *  part (so editing a play() line keeps its slide); -1 if that part got shorter than that. */
+function mapLine(m, i, bLen) {
+  if (i < 0 || i >= m.length) return -1;
+  if (m[i] >= 0) return m[i];
+  let p = i - 1; while (p >= 0 && m[p] < 0) p--;
+  let q = i + 1; while (q < m.length && m[q] < 0) q++;
+  const lo = p >= 0 ? m[p] + 1 : 0, hi = q < m.length ? m[q] : bLen;
+  const guess = lo + (i - p - 1);
+  return guess < hi ? guess : -1;
+}

@@ -30,7 +30,7 @@ packages = ["manim2pptx", "m2p_presets", "m2p_helper"]
 version = { attr = "m2p_helper.__version__" }
 
 [tool.setuptools.package-data]
-m2p_helper = ["web/*", "web/vendor/*", "icons/*.png", "thumbs/*.jpg"]
+m2p_helper = ["web/*", "web/vendor/*", "icons/*.png", "thumbs/*.jpg", "vscode/*"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
