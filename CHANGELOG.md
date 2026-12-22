@@ -6,6 +6,14 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.0.2 (2026-12-22)
+
+- **Fix: the footer failed in presentations with a theme font** ("The property 'name' is not available"):
+  it read the font of a text box it had only just made. The test stand-in for PowerPoint now refuses such
+  reads too, as PowerPoint does.
+- **Fix: a stale "The Manim tab could not be refreshed" error.** When the helper couldn't refresh the tab
+  (macOS blocks it) and `m2p restart` then did it from the terminal, the panel kept showing the old error.
+
 ## 1.0.1 (2026-12-22)
 
 - **Fix: Morph after another animation turned into a blurry zoom.** Each slide kept an object's path on a

@@ -300,7 +300,8 @@ const PPT = (() => {
           const f = sh.textFrame.textRange.font;
           if (!have[0] || (f.color || "").toUpperCase() !== colour.toUpperCase()) { f.color = colour; changed += have[0] ? 1 : 0; }
           if (!have[0] || f.size !== size) f.size = size;
-          if (cfg.font && f.name !== cfg.font) { f.name = cfg.font; changed += have[0] ? 1 : 0; }
+          // a box made in this run has nothing loaded: PowerPoint refuses to read its font, so only set it
+          if (cfg.font && (!have[0] || f.name !== cfg.font)) { f.name = cfg.font; changed += have[0] ? 1 : 0; }
         }
       });
       await ctx.sync();

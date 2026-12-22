@@ -307,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
                     "queued": st["queued"],
                     "ready": any(w["ready"] for w in st["workers"]),
                     # the Manim tab: current, or waiting for PowerPoint to close to show new buttons
-                    "ribbon": getattr(H, "ribbon", None) and {"state": H.ribbon.state, "message": H.ribbon.message},
+                    "ribbon": getattr(H, "ribbon", None) and H.ribbon.status(),
                 },
             )
         if p == "/api/palettes":

@@ -172,6 +172,7 @@ async function main() {
     await page.select("#opt-theme", "deck");
 
     // ----- footer and smart slide numbers: one number per animation, none on the first slide
+    await page.select("#set-font", "Georgia"); // a font, as a presentation with a theme font has: new boxes get it
     await page.evaluate(() => { window.__ppt.slides.push({ id: "900#", tags: {}, shapes: 2 }); }); // a slide of your own
     await page.$eval("#foot-text", (i) => { i.value = "A. Castoldi · a@uni.dk"; i.dispatchEvent(new Event("change")); });
     await page.click("#foot-numbers");
@@ -182,7 +183,8 @@ async function main() {
     ok("an animation's slides share one number", nums.slice(1, -1).every((n) => n === "1") && nums.at(-1) === "2", nums.join(" "));
     ok("the footer text is on every other slide", feet.slice(1).every((f) => f["M2P Footer"] === "A. Castoldi · a@uni.dk"));
     const box = await page.evaluate(() => window.__ppt.slides[1].boxes.find((b) => b.name === "M2P Slide Number"));
-    ok("numbers sit bottom right in the slide's colours", box.left > 500 && box.top > 450 && box.align === "Right" && /^#[0-9A-F]{6}$/i.test(box.font.color), JSON.stringify(box));
+    ok("numbers sit bottom right in the slide's colours and font", box.left > 500 && box.top > 450 && box.align === "Right" &&
+       /^#[0-9A-F]{6}$/i.test(box.font.color) && box.font.name === "Georgia", JSON.stringify(box));
     await page.evaluate(() => { const s = window.__ppt.slides; s.unshift(s.pop()); }); // move your slide to the front by hand
     await page.waitForFunction(() => (window.__ppt.slides[1].boxes || []).some((b) => b.text === "2"), { timeout: 10000 });
     const renum = await page.evaluate(() => window.__ppt.slides.map((s) => ((s.boxes || []).find((b) => b.name === "M2P Slide Number") || {}).text || "-"));
@@ -192,6 +194,7 @@ async function main() {
     await page.waitForFunction(() => window.__ppt.slides.every((s) => !(s.boxes || []).length), { timeout: 10000 });
     ok("turning the footer off removes it", true);
     await page.evaluate(() => { window.__ppt.slides = window.__ppt.slides.filter((s) => s.id !== "900#"); });
+    await page.select("#set-font", "");
 
     // ----- edit the selected animation through the ribbon command, then update it in place
     await page.evaluate((id) => { window.__ppt.selected = [id]; }, deck1[1].id);

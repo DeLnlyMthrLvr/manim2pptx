@@ -157,6 +157,13 @@ class Watch:
             threading.Thread(target=self._run, name="m2p-ribbon", daemon=True).start()
         return self
 
+    def status(self) -> dict:
+        """For the side panel: a failure stops counting once the tab is current (`m2p restart` refreshed it
+        from a terminal, which macOS allows where the helper isn't)."""
+        if self.state != "current" and self.manifest.exists() and not changed(self.manifest, self.home):
+            self.state, self.message = "current", ""
+        return {"state": self.state, "message": self.message}
+
     def check(self) -> bool:
         """One look; True when nothing is left to do."""
         if not self.registered() or not self.manifest.exists() or not changed(self.manifest, self.home):
