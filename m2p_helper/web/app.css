@@ -173,3 +173,8 @@ textarea.code[readonly] { opacity: .75; }
 .pal-sample { height: 46px; border-radius: 6px; border: 1px solid var(--line); display: flex; align-items: center; gap: 8px; padding: 0 12px; margin-bottom: 8px; }
 .pal-sample b { font-size: 13px; } .pal-sample span { font-size: 12px; } .pal-sample i { width: 14px; height: 14px; border-radius: 50%; display: block; }
 label.check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; cursor: pointer; }
+.look-field { margin-bottom: 10px; }
+.look-row { display: flex; align-items: center; gap: 8px; }
+.look-row select { flex: 1; min-width: 0; }
+.pal-row.current { border-color: var(--accent); }
+.pal-row .in-use { font-size: 12px; color: var(--accent); font-weight: 600; padding: 0 4px; }

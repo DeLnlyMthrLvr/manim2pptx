@@ -71,10 +71,10 @@ need asking. More in [SECURITY.md](SECURITY.md).
 animation (after a theme change, say); **Animations in deck** lists them all; **Remove metadata** strips
 the stored settings before sharing a deck outside your team.
 
-**Look and clicks.** *Match presentation* takes your deck's colours, fonts and slide size. Or pick a
-palette (Dark 3Blue1Brown, Light, Chalkboard, Nord, a colour-blind-safe one and more), or make your own in
-**Settings**, along with the font for titles. Animations advance one click per step by default, and each
-one gets its own section in the slide sorter.
+**Palette and clicks.** At the top of each form, *Match this presentation* takes your deck's colours,
+fonts and slide size; or pick a palette (Dark 3Blue1Brown, Light, Chalkboard, Nord, a colour-blind-safe one
+and more). **Settings** lists them all: **Use** sets the one new animations start with, and you can make your
+own there, along with the font for titles. Animations advance one click per step by default.
 
 **Footer and slide numbers.** In **Settings**, set a footer (your name and email, say) and slide numbers
 for the presentation. They go on every slide but the first and stay up to date as slides come and go; all
