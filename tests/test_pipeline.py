@@ -58,6 +58,12 @@ def test_compile_validate_metadata(mod, scene, tmp_path):
     assert len(tags) == rep.slides
     assert len({t["M2P_SCENE_UID"] for t in tags}) == 1
     assert "M2P_SOURCE_GZ_B64" in tags[0] and "M2P_PARAMS" in tags[0]
+    # one section in the slide sorter, named after the animation, holding all its slides
+    import zipfile
+
+    pres = zipfile.ZipFile(out).read("ppt/presentation.xml").decode()
+    assert pres.count("<p14:section ") == 1 and f'name="{scene}"' in pres
+    assert pres.count("<p14:sldId ") == rep.slides
 
 
 def test_weight_budget_switches_heavy_3d_to_densified_morph(tmp_path):

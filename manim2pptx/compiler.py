@@ -1014,7 +1014,10 @@ def compile_scene(
         )
         rep.shapes += s.n_shapes
         rep.timing_events += s.n_events
-    deck.scenes = getattr(deck, "scenes", []) + [{"uid": uid, "scene": ir.scene_name, "slides": len(specs)}]
+    name = specs[0].tags.get("M2P_NAME") or ir.scene_name
+    deck.scenes = getattr(deck, "scenes", []) + [
+        {"uid": uid, "scene": ir.scene_name, "name": name, "slides": len(specs)}
+    ]
     rep.slides = len(specs)
     if own_deck:
         deck.set_presentation_tags({"M2P_VERSION": VERSION, "M2P_SCENES": json.dumps(deck.scenes)})

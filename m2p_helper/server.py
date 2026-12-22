@@ -34,7 +34,8 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .install import describe as install_describe
 from .install import info as install_info
-from .live import LiveFolder, vscode_running
+from .live import Live, vscode_running
+from .palettes import Palettes
 from .private import private_dir, write_private
 from .sources import preset_source, scene_source
 from .trust import TrustStore
@@ -93,8 +94,9 @@ class Helper:
         self.presets = m2p_presets
         m2p_presets.load_user_presets()
         self.jobs = JobManager(workers=workers, cache_dir=CONF / "cache", user_dir=m2p_presets.USER_DIR)
-        self.live = LiveFolder(CONF / "live")
+        self.live = Live(CONF / "live")
         self.trust = TrustStore(CONF / "trusted.json")
+        self.palettes = Palettes(CONF / "palettes.json")
         self.jobs.on_done = self._trust_output
 
         self.install = install_info()  # which copy runs, and whether `git pull` reaches it
@@ -306,6 +308,8 @@ class Handler(BaseHTTPRequestHandler):
                     "ribbon": getattr(H, "ribbon", None) and {"state": H.ribbon.state, "message": H.ribbon.message},
                 },
             )
+        if p == "/api/palettes":
+            return self._json(200, H.palettes.all())
         if p == "/api/presets":
             return self._json(200, H.catalog())
         m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})", p)
@@ -328,10 +332,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/live/file":
             try:
                 names = [n for n in q.get("deps", [""])[0].split(",") if n]
-                f = H.live.resolve(q.get("file", [""])[0])
-                state = H.live.state(f, names)
+                folder, f = H.live.resolve(q.get("file", [""])[0])
+                state = {**folder.state(f, names), "file": H.live.rel(f)}
                 # editor: the file is open in a VS Code tab (None: no extension to say); vscode: VS Code is running
-                return self._json(200, {**state, "editor": H.live.editor_open(f.name), "vscode": vscode_running()})
+                return self._json(200, {**state, "editor": H.live.editor_open(f), "vscode": vscode_running()})
             except (ValueError, OSError) as e:
                 return self._err(404, str(e))
         if p == "/api/user-presets":
@@ -355,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
             job = H.jobs.submit(spec)
             return self._json(202, job.public())
+        if p == "/api/palettes":  # your own palettes, the whole list
+            return self._json(200, {"custom": H.palettes.save(body.get("custom"))})
         if p == "/api/trust":  # has this code been allowed to run here? (asks nothing, runs nothing)
             deps = body.get("deps") if isinstance(body.get("deps"), dict) else {}
             return self._json(200, {"trusted": H.trust.trusted(str(body.get("source", "")), deps)})
@@ -366,19 +372,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"errors": errors})
         if p == "/api/live/open":
             # write the animation's code to the live folder; open it in VS Code at the slide's line
+            # in the folder of this presentation only, which is all VS Code is given to open
             name, uid = str(body.get("name") or "animation"), str(body.get("uid") or "x")
-            f = H.live.write(name, uid, str(body.get("source", "")))
+            folder = H.live.deck(str(body.get("deck") or ""), str(body.get("deck_title") or ""))
+            f = folder.write(name, uid, str(body.get("source", "")))
             deps = body.get("deps") or {}
-            dep_report = H.live.write_deps({str(k): str(v) for k, v in deps.items()}) if isinstance(deps, dict) else {}
+            dep_report = folder.write_deps({str(k): str(v) for k, v in deps.items()}) if isinstance(deps, dict) else {}
             line = int(body.get("line") or 1)
             running = vscode_running()
             want = body.get("open", True)  # "if-running": follow the slides in VS Code, but never relaunch it
             if want is True and not os.environ.get("M2P_NO_VSCODE_EXT"):
                 ensure_vscode_extension(CONF, wait=15)  # once per version; it tells us when the file is closed
-            opened = H.live.open_in_vscode(f, line) if want is True or (want == "if-running" and running) else False
-            state = {**H.live.state(f, list(deps)), "opened": opened, "folder": str(H.live.root), **dep_report}
+            opened = folder.open_in_vscode(f, line) if want is True or (want == "if-running" and running) else False
+            state = {**folder.state(f, list(deps)), "file": H.live.rel(f), "opened": opened, "folder": str(folder.root)}
+            state.update(dep_report)
             state["vscode"] = True if opened else running
-            state["editor"] = H.live.editor_open(f.name)
+            state["editor"] = H.live.editor_open(f)
             return self._json(200, {**state, "url": f"vscode://file/{f.as_posix()}:{line}"})
         if p == "/api/scene-source":
             try:

@@ -98,9 +98,9 @@ const App = {
     $("#opt-theme").value = store.get("look", this.inPPT ? "deck" : "dark");
     if (this.inPPT) {
       $("#tab-slide").classList.remove("hidden");
-      try { if (Office.context.officeTheme && isDark(Office.context.officeTheme.bodyBackgroundColor)) document.documentElement.classList.add("dark"); } catch (e) { /* */ }
       this.deckTheme = PPT.docSettings.get("m2p.theme");
       this.slide = PPT.docSettings.get("m2p.slide");
+      $("#set-footer").classList.remove("hidden");
       if (!PPT.supported()) this.notice("This PowerPoint is too old for the add-in's slide commands (PowerPoint API 1.5). Use Microsoft 365, or the studio in a browser.", "bad");
     } else {
       this.studio = true;
@@ -111,10 +111,11 @@ const App = {
       $("#btn-insert").textContent = "Download .pptx";
       $("#code-insert").textContent = "Download .pptx";
       $("#insert-info").textContent = "Ctrl+Enter downloads. Open the file and copy the slides into your deck, or use the add-in inside PowerPoint.";
-      if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
       this.deckTheme = store.get("studioTheme", null);
       this.slide = store.get("studioSlide", null);
     }
+    this.followTheme();
+    if (this.inPPT) setInterval(() => this.syncFooter(), 3000); // slides added, moved or deleted by hand
     this.registerCommands();
     this.updateThemeHelp();
     await this.connect();
@@ -152,6 +153,12 @@ const App = {
       } else if (rib.state === "failed" && !this.warnedRibbonFail) {
         this.warnedRibbonFail = true;
         this.notice(`The Manim tab could not be refreshed: ${esc(rib.message)} With PowerPoint closed, run <code>m2p ribbon</code> in a terminal.`, "bad");
+      }
+      if (!this.pal) {
+        try { this.pal = await API.palettes(); } catch (e) { this.pal = { builtin: [], custom: [], fonts: [] }; }
+        this.renderLookOptions();
+        this.renderPalettes();
+        this.renderFontSelect();
       }
       if (!this.catalog) {
         this.catalog = await API.presets();
@@ -195,11 +202,82 @@ const App = {
   },
   show(view) {
     this.view = view;
-    $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === view)));
+    const tab = view === "form" ? "gallery" : view; // a preset's form is a page of the gallery, not a tab
+    $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === tab)));
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
     if (view === "deck") this.refreshDeck();
     if (view === "slide") { this.sv.selKey = null; this.syncSlide(); }
     if (view === "gallery") setTimeout(() => $("#search").focus(), 0);
+  },
+
+  /** Light or dark like PowerPoint around it, and keep following when that changes. Office's own theme
+   *  comes first (it can differ from the system's); the change event isn't sent by every PowerPoint, so the
+   *  theme is also checked every two seconds; outside Office, or if Office says nothing, the system setting. */
+  /** This presentation's id (kept in it) and name: VS Code gets the folder of this presentation's code only. */
+  async deckRef() {
+    let id = PPT.docSettings.get("m2p.deckId");
+    if (typeof id !== "string" || !/^[a-z0-9]{6,16}$/.test(id)) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+      await PPT.docSettings.set("m2p.deckId", id);
+    }
+    let title = "";
+    try { title = decodeURIComponent((Office.context.document.url || "").split(/[\\/]/).pop().replace(/\.pptx?$/i, "")); } catch (e) { /* unsaved */ }
+    return { deck: id, deck_title: title || "presentation" };
+  },
+
+  // ---- footer and slide numbers (stored in the presentation, kept in step with its slides)
+  footerConfig() {
+    const c = (this.inPPT && PPT.docSettings.get("m2p.footer")) || {};
+    return { text: typeof c.text === "string" ? c.text : "", numbers: !!c.numbers, skipFirst: c.skipFirst !== false };
+  },
+  /** Bring every slide's footer up to date; `force` after a settings change, else only when the slides changed
+   *  (checked every few seconds, and right after the add-in adds or removes slides). */
+  async syncFooter(force = false) {
+    if (!this.inPPT || !PPT.supported() || this.footerBusy) return;
+    const cfg = this.footerConfig();
+    let ids;
+    try { ids = (await PPT.slideIds()).join(","); } catch (e) { return; }
+    const sig = JSON.stringify([ids, cfg, this.fontChoice()]);
+    if (!force && sig === this.footerSig) return;
+    if (!cfg.text && !cfg.numbers && !this.footerSig && !force) { this.footerSig = sig; return; } // never used here
+    this.footerBusy = true;
+    try {
+      if (!this.slide) { // the slide size, read once from the file
+        const r = await API.theme(await PPT.fileBase64());
+        this.slide = r.slide;
+        await PPT.docSettings.set("m2p.slide", r.slide);
+      }
+      const muted = {};
+      (await PPT.scenes()).forEach((sc) => { if (sc.theme && /^#[0-9a-f]{6}$/i.test(sc.theme.muted || "")) muted[sc.uid] = sc.theme.muted; });
+      const plain = (this.deckTheme && this.deckTheme.muted) || "#8C8C8C";
+      await PPT.syncFooter({ ...cfg, slide: this.slide, font: this.fontChoice() || (this.deckTheme && this.deckTheme.font) || "",
+                             colour: (uid) => (uid && muted[uid]) || plain });
+      this.footerSig = sig;
+    } catch (e) {
+      if (force) this.notice("The footer could not be updated: " + esc(e.message || String(e)), "bad");
+    } finally { this.footerBusy = false; }
+  },
+
+  followTheme() {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const office = () => {
+      try {
+        const t = this.inPPT && Office.context.officeTheme;
+        if (!t) return null;
+        if (typeof t.isDarkTheme === "boolean") return t.isDarkTheme;
+        return t.bodyBackgroundColor ? isDark(t.bodyBackgroundColor) : null;
+      } catch (e) { return null; }
+    };
+    const apply = () => {
+      const o = office();
+      document.documentElement.classList.toggle("dark", o === null ? media.matches : o);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    if (this.inPPT) {
+      try { Office.context.document.addHandlerAsync(Office.EventType.OfficeThemeChanged, apply, () => {}); } catch (e) { /* not in this PowerPoint */ }
+      setInterval(apply, 2000);
+    }
   },
 
   // ------------------------------------------------------------------ gallery
@@ -258,7 +336,13 @@ const App = {
     if (editing) $("#editing").textContent = `Editing the animation on slides ${editing.first}–${editing.last}. Update replaces those slides.`;
     $("#btn-insert").textContent = editing ? "Update slides" : (this.studio ? "Download .pptx" : "Insert slides");
     $("#btn-insert-new").classList.toggle("hidden", !editing);
-    if (editing && editing.theme && editing.theme.name) $("#opt-theme").value = ["dark", "light", "chalk"].includes(editing.theme.name) ? editing.theme.name : "deck";
+    this.slidesTheme = null;
+    if (editing && editing.theme && editing.theme.name && editing.theme.name !== "deck") {
+      // its own palette if this computer has it, else exactly the colours stored in its slides
+      if (!this.palette(editing.theme.name)) this.slidesTheme = editing.theme;
+    }
+    this.renderLookOptions();
+    if (editing && editing.theme) $("#opt-theme").value = !editing.theme.name || editing.theme.name === "deck" ? "deck" : this.slidesTheme ? "slides" : editing.theme.name;
     if (editing && editing.options && editing.options.pacing) $("#opt-pacing").value = editing.options.pacing;
     this.renderForm();
     this.show("form");
@@ -395,10 +479,100 @@ const App = {
     $("#opt-theme").addEventListener("change", (e) => store.set("look", e.target.value));
   },
 
+  /** The theme sent with a job: the presentation's, or a palette with all its colours (so the slides keep
+   *  them, and re-render the same where that palette doesn't exist), with the chosen font. */
   themeFor() {
     const look = $("#opt-theme").value;
-    if (look === "deck") return this.deckTheme || { name: "deck" };
-    return { name: look };
+    let t;
+    if (look === "deck") t = { ...(this.deckTheme || { name: "deck" }) };
+    else if (look === "slides" && this.slidesTheme) t = { ...this.slidesTheme };
+    else {
+      const p = this.palette(look);
+      t = p ? { name: p.id, background: p.background, text: p.text, muted: p.muted, grid: p.grid, accents: [...p.accents] } : { name: look };
+    }
+    const font = this.fontChoice();
+    if (font) Object.assign(t, { font, title_font: font });
+    return t;
+  },
+  palette(id) {
+    const pal = this.pal || { builtin: [], custom: [] };
+    return [...pal.builtin, ...pal.custom].find((p) => p.id === id) || null;
+  },
+  fontChoice() {
+    const f = store.get("font", "");
+    return f === "__other" ? store.get("fontOther", "").trim() : f;
+  },
+  renderLookOptions() {
+    const sel = $("#opt-theme");
+    const was = sel.value || store.get("look", this.inPPT ? "deck" : "dark");
+    const pal = this.pal || { builtin: [], custom: [] };
+    const opt = (value, text) => el("option", { value, text });
+    const groups = [opt("deck", "Match this presentation")];
+    if (this.slidesTheme) groups.push(opt("slides", `As on its slides (${this.slidesTheme.name})`));
+    if (pal.builtin.length) groups.push(el("optgroup", { label: "Palettes" }, ...pal.builtin.map((p) => opt(p.id, p.label))));
+    if (pal.custom.length) groups.push(el("optgroup", { label: "My palettes" }, ...pal.custom.map((p) => opt(p.id, p.label))));
+    sel.replaceChildren(...groups);
+    sel.value = [...sel.options].some((o) => o.value === was) ? was : "deck";
+  },
+  swatch(p) {
+    return el("span", { class: "pal-swatch", style: `background:${p.background}`, title: p.label },
+      ...p.accents.slice(0, 4).map((a) => el("i", { style: `background:${a}` })));
+  },
+  renderPalettes() {
+    const pal = this.pal || { builtin: [], custom: [] };
+    const row = (p, mine) => el("div", { class: "pal-row" }, this.swatch(p), el("span", { class: "name", text: p.label }),
+      mine ? el("button", { class: "btn small", text: "Edit", onclick: () => this.editPalette(p) })
+           : el("button", { class: "btn small", text: "Copy", title: "Start a palette of your own from this one",
+                            onclick: () => this.editPalette({ ...p, id: null, label: `${p.label} (mine)` }) }));
+    $("#pal-list").replaceChildren(...pal.custom.map((p) => row(p, true)), ...pal.builtin.map((p) => row(p, false)));
+  },
+  /** The palette editor: background, text, secondary text, grid and six accents, with a live sample. */
+  editPalette(p) {
+    const base = p || { ...(this.palette("dark") || {}), id: null, label: "My palette" };
+    const box = $("#pal-editor");
+    this.palEdit = { id: base.id || null };
+    $("#pal-name").value = base.label || "My palette";
+    const names = [["background", "Background"], ["text", "Text"], ["muted", "Secondary text"], ["grid", "Grid lines"],
+      ...[0, 1, 2, 3, 4, 5].map((i) => [`a${i}`, `Accent ${i + 1}`])];
+    const value = (k) => (k[0] === "a" && k.length === 2 ? base.accents[Number(k[1])] : base[k]) || "#888888";
+    $("#pal-colours").replaceChildren(...names.map(([k, label]) =>
+      el("label", {}, el("input", { type: "color", value: value(k), "data-k": k, oninput: () => this.paletteSample() }), label)));
+    $("#pal-delete").classList.toggle("hidden", !base.id);
+    box.classList.remove("hidden");
+    this.paletteSample();
+    box.scrollIntoView({ block: "nearest" });
+  },
+  paletteFromEditor() {
+    const v = (k) => $(`#pal-colours input[data-k="${k}"]`).value.toUpperCase();
+    return { id: this.palEdit.id || `custom-${Date.now().toString(36)}`, label: $("#pal-name").value.trim() || "My palette",
+             background: v("background"), text: v("text"), muted: v("muted"), grid: v("grid"),
+             accents: [0, 1, 2, 3, 4, 5].map((i) => v(`a${i}`)) };
+  },
+  paletteSample() {
+    const p = this.paletteFromEditor();
+    $("#pal-sample").replaceChildren(el("b", { text: "Title", style: `color:${p.text}` }), el("span", { text: "note", style: `color:${p.muted}` }),
+      ...p.accents.map((a) => el("i", { style: `background:${a}` })));
+    $("#pal-sample").style.background = p.background;
+    $("#pal-sample").style.borderColor = p.grid;
+  },
+  async savePalettes(custom, message) {
+    try {
+      this.pal.custom = (await API.savePalettes(custom)).custom;
+      this.renderPalettes();
+      this.renderLookOptions();
+      $("#pal-editor").classList.add("hidden");
+      this.notice(message, "ok");
+    } catch (e) { this.notice("The palette was not saved: " + esc(e.message), "bad"); }
+  },
+  renderFontSelect() {
+    const sel = $("#set-font");
+    const fonts = (this.pal && this.pal.fonts) || [];
+    sel.replaceChildren(el("option", { value: "", text: "The presentation's (or Calibri)" }),
+      ...fonts.map((f) => el("option", { value: f, text: f })), el("option", { value: "__other", text: "Other…" }));
+    const cur = store.get("font", "");
+    sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+    $("#set-font-other").value = store.get("fontOther", "");
+    $("#set-font-other").classList.toggle("hidden", sel.value !== "__other");
   },
   /** Theme for re-rendering a scene: ones that follow the deck pick up its current theme; fixed looks stay. */
   sceneTheme(sc) {
@@ -488,12 +662,14 @@ const App = {
         this.notice(`Downloaded ${report.slides} slides (${Math.round(report.bytes / 1024)} KB).`, "ok");
       } else if (replaceScene) {
         await PPT.replace(replaceScene, pptx_b64);
+        this.syncFooter();
         this.editing = null;
         $("#btn-insert-new").classList.add("hidden");
         $("#editing").classList.add("hidden");
         this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
       } else {
         const ids = await PPT.insert(pptx_b64);
+        this.syncFooter();
         this.notice(`Inserted ${report.slides} slides (${Math.round(report.bytes / 1024)} KB). Press F5 or Shift+F5 to watch.`, "ok");
         return ids;
       }
@@ -927,6 +1103,7 @@ const App = {
       btn.textContent = "Placing slides…";
       const { pptx_b64, report } = await API.pptx(job.id);
       await PPT.replace(sc, pptx_b64, this.sv.keep);
+      this.syncFooter();
       fill.style.width = "100%";
       this.sv.original = this.fullSource();
       this.rebase(this.sv.original);
@@ -960,7 +1137,7 @@ const App = {
     if (!sc) return;
     try {
       const line = this.sv.region ? this.editedBaseLine(this.sv.region.start + 1) : 1;
-      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps });
+      const r = await API.liveOpen({ ...(await this.deckRef()), name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps });
       this.sv.link = { file: r.file, path: r.path, mtime: r.mtime, line };
       this.sv.deps = { ...this.sv.deps, ...(r.deps || {}) }; // a helper already in the folder may hold your edits
       $("#slide-error").classList.add("hidden");
@@ -1041,7 +1218,7 @@ const App = {
     if (key === link.shown) return;
     link.shown = key;
     try {
-      const r = await API.liveOpen({ name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps,
+      const r = await API.liveOpen({ ...(await this.deckRef()), name: sc.values.title || sc.name, uid: sc.uid, source: this.fullSource(), line, deps: this.sv.deps,
                                      open: "if-running" }); // follow, but never relaunch a VS Code you closed
       if (link !== this.sv.link) return;
       if (r.vscode === false && link.sawRunning) return this.unlinkVSCode("VS Code was closed, so the code is back here.");
@@ -1088,7 +1265,7 @@ const App = {
           el("button", { class: "btn small", text: "Re-render", disabled: !known, onclick: () => this.rerender([sc]) }),
           el("button", { class: "btn small", text: "Select", onclick: () => PPT.selectSlides(sc.slides.map((s) => s.id)) }),
           el("button", { class: "btn small danger", text: "Delete", onclick: async () => {
-            if (await yes("Delete this animation?", `Slides ${sc.first}–${sc.last} are deleted.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); } } }))));
+            if (await yes("Delete this animation?", `Slides ${sc.first}–${sc.last} are deleted.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); this.syncFooter(); } } }))));
     });
   },
   async editScene(sc) {
@@ -1122,6 +1299,7 @@ const App = {
       } catch (e) { failed.push(`${sc.name} (slide ${sc.first}): ${e.message}`); }
       done++;
     }
+    this.syncFooter();
     fill.style.width = "100%";
     setTimeout(() => { bar.classList.add("hidden"); fill.style.width = "0"; }, 600);
     const ran = done - failed.length - skipped, skip = skipped ? ` Not run: ${skipped} you chose not to run.` : "";
@@ -1144,6 +1322,37 @@ const App = {
       const b64 = PPT.bytesToB64(new Uint8Array(await f.arrayBuffer()));
       await this.applyTheme(await API.theme(b64));
     };
+    const foot = this.footerConfig();
+    $("#foot-text").value = foot.text;
+    $("#foot-numbers").checked = foot.numbers;
+    $("#foot-skip").checked = foot.skipFirst;
+    const saveFooter = async () => {
+      await PPT.docSettings.set("m2p.footer", { text: $("#foot-text").value.trim(), numbers: $("#foot-numbers").checked, skipFirst: $("#foot-skip").checked });
+      this.syncFooter(true);
+    };
+    $("#foot-text").addEventListener("change", saveFooter);
+    $("#foot-numbers").addEventListener("change", saveFooter);
+    $("#foot-skip").addEventListener("change", saveFooter);
+    $("#pal-new").onclick = () => this.editPalette(null);
+    $("#pal-cancel").onclick = () => $("#pal-editor").classList.add("hidden");
+    $("#pal-save").onclick = () => {
+      const p = this.paletteFromEditor();
+      const list = this.pal.custom.filter((x) => x.id !== p.id);
+      const at = this.pal.custom.findIndex((x) => x.id === p.id);
+      list.splice(at < 0 ? 0 : at, 0, p);
+      this.savePalettes(list, `Saved "${esc(p.label)}". Choose it under Look.`);
+    };
+    $("#pal-delete").onclick = async () => {
+      const p = this.paletteFromEditor();
+      if (!(await yes("Delete this palette?", `"${p.label}" is removed from the Look menu. Animations made with it keep their colours.`, "Delete", "danger"))) return;
+      this.savePalettes(this.pal.custom.filter((x) => x.id !== p.id), `Deleted "${esc(p.label)}".`);
+    };
+    $("#set-font").onchange = (e) => {
+      store.set("font", e.target.value);
+      $("#set-font-other").classList.toggle("hidden", e.target.value !== "__other");
+      if (this.view === "form") this.schedulePreview();
+    };
+    $("#set-font-other").onchange = (e) => store.set("fontOther", e.target.value);
     $("#set-preview").value = store.get("livePreview", "still");
     $("#set-preview").onchange = (e) => store.set("livePreview", e.target.value);
   },

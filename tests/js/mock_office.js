@@ -67,9 +67,30 @@
         add(key, value) { queue.push(() => { s.tags[key.toUpperCase()] = value; }); },
       },
       delete() { queue.push(() => { state.slides = state.slides.filter((x) => x !== s); state.log.push(["delete", s.id]); }); },
+      // text boxes added by the add-in (the footer); the slide's own shapes are only counted (s.shapes)
+      shapes: {
+        load() {},
+        get items() { return (s.boxes || []).map((b) => boxProxy(s, b, queue)); },
+        addTextBox(text, at) {
+          const b = { id: `box${state.nextId++}`, name: "", text, ...at, font: {}, align: "Left", valign: "Top" };
+          queue.push(() => { (s.boxes = s.boxes || []).push(b); });
+          return boxProxy(s, b, queue);
+        },
+      },
     };
     queue.proxies.set(s, proxy);
     return proxy;
+  }
+
+  function boxProxy(s, b, queue) {
+    const font = { load() {}, get color() { return b.font.color; }, set color(v) { b.font.color = v; },
+                   get size() { return b.font.size; }, set size(v) { b.font.size = v; }, get name() { return b.font.name; }, set name(v) { b.font.name = v; } };
+    const range = { load() {}, get text() { return b.text; }, set text(v) { b.text = v; }, font,
+                    paragraphFormat: { set horizontalAlignment(v) { b.align = v; }, get horizontalAlignment() { return b.align; } } };
+    return { get id() { return b.id; }, get name() { return b.name; }, set name(v) { b.name = v; },
+             get left() { return b.left; }, get top() { return b.top; }, load() {},
+             textFrame: { textRange: range, set verticalAlignment(v) { b.valign = v; }, set wordWrap(v) { b.wrap = v; }, set autoSizeSetting(v) { b.autosize = v; } },
+             delete() { queue.push(() => { s.boxes = s.boxes.filter((x) => x !== b); }); } };
   }
 
   function collection(getItems) {
@@ -113,7 +134,7 @@
     HostType: { PowerPoint: "PowerPoint" },
     FileType: { Compressed: "compressed" },
     AsyncResultStatus: { Succeeded: "succeeded", Failed: "failed" },
-    EventType: { DocumentSelectionChanged: "documentSelectionChanged" },
+    EventType: { DocumentSelectionChanged: "documentSelectionChanged", OfficeThemeChanged: "officeThemeChanged" },
     onReady: () => Promise.resolve({ host: "PowerPoint", platform: "PC" }),
     actions: { associate: (name, fn) => { window.__actions[name] = fn; } },
     addin: { showAsTaskpane: () => Promise.resolve() },

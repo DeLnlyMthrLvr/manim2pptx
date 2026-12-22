@@ -21,7 +21,7 @@ function same(a, b) {
   return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-/** Names (e.g. "weak_phase.py") of the live files open in a tab of this window. */
+/** Paths in the live folder (e.g. "thesis_talk_ab12/weak_phase_cd34.py") of the live files open in a tab of this window. */
 function openLiveFiles() {
   const names = new Set();
   const groups = vscode.window.tabGroups ? vscode.window.tabGroups.all : [];
@@ -31,7 +31,10 @@ function openLiveFiles() {
       const uri = input.uri || input.modified; // a text tab, or a diff tab
       if (!uri || uri.scheme !== "file") continue;
       const p = uri.fsPath;
-      if (same(path.dirname(p), LIVE) && p.endsWith(".py")) names.add(path.basename(p));
+      const deck = path.dirname(p); // a presentation's folder in the live folder, then the file
+      if (same(path.dirname(deck), LIVE) && !path.basename(deck).startsWith(".") && p.endsWith(".py")) {
+        names.add(`${path.basename(deck)}/${path.basename(p)}`);
+      }
     }
   }
   return [...names].sort();
