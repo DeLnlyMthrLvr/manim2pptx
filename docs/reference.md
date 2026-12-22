@@ -175,9 +175,6 @@ is read with entities off. The Code view runs your own Python on your machine, l
 **Files** in `~/.manim2pptx` (or `$M2P_HOME`, private to you): `token`, `certs/`, `manifest.xml`,
 `trusted.json`, `palettes.json`, `presets/`, `live/`, `lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
 
-**Sections.** Compiled decks (downloads, `m2p compile`) put each animation in a section named after it.
-PowerPoint drops sections when slides are inserted from the add-in, and Office.js has no way to make them.
-
 **Kept in each presentation** (Office document settings): its theme and slide size (`m2p.theme`,
 `m2p.slide`), footer (`m2p.footer`) and the id of its live folder (`m2p.deckId`). An animation's slides
 also carry the full palette it was made with, so it re-renders the same on a computer without that palette.

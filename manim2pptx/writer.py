@@ -242,36 +242,5 @@ class DeckWriter:
             slide.notes_slide.notes_text_frame.text = notes
         return slide
 
-    def add_sections(self, scenes: list[dict]):
-        """One section per animation in the slide sorter, named after it: [{"name", "slides"}] in deck order."""
-        import uuid
-
-        ids = [s.slide_id for s in self.prs.slides]
-        body, i = [], 0
-        for sc in scenes:
-            n = int(sc["slides"])
-            if n <= 0 or i + n > len(ids):
-                return  # slides that aren't the animations' (a caller's own): leave the deck without sections
-            sld = "".join(f'<p14:sldId id="{sid}"/>' for sid in ids[i : i + n])
-            guid = "{" + str(uuid.uuid4()).upper() + "}"
-            body.append(
-                f"<p14:section name={quoteattr(str(sc['name'])[:120])} id={quoteattr(guid)}><p14:sldIdLst>{sld}</p14:sldIdLst></p14:section>"
-            )
-            i += n
-        if i != len(ids):
-            return
-        root = self.prs.part._element
-        ext_lst = root.find("p:extLst", NS)
-        if ext_lst is None:
-            ext_lst = etree.SubElement(root, f"{{{NS['p']}}}extLst")  # last child, as the schema wants
-        ext = etree.fromstring(
-            f'<p:ext {NSDECL} xmlns:p14="{P14}" uri="{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}">'
-            f"<p14:sectionLst>{''.join(body)}</p14:sectionLst></p:ext>"
-        )
-        ext_lst.append(ext)
-
     def save(self, path: str):
-        scenes = getattr(self, "scenes", None)
-        if scenes and all(sc.get("name") for sc in scenes):
-            self.add_sections(scenes)
         self.prs.save(path)

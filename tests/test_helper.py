@@ -618,3 +618,31 @@ def test_helper_knows_when_the_clone_moved_on(tmp_path):
     (git / "refs/heads/main").write_text("bbbbbbb2222\n")  # git pull, helper not restarted
     assert _behind(inst) is True
     assert _behind({"source": None, "commit": None}) is False  # not a clone: nothing to compare
+
+
+def test_menu_items_are_menu_sized_on_mac():
+    # PowerPoint for Mac draws a menu item's 80 px picture at one point per pixel: menu items get a 32 px,
+    # 144 dpi picture there (16 pt), ribbon buttons keep their 80 px one
+    import io
+    import re
+
+    from lxml import etree
+    from PIL import Image
+
+    from m2p_helper.icons import render_menu
+    from m2p_helper.manifest import build_manifest
+
+    xml = build_manifest(
+        "https://localhost:8765", {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()}
+    )
+    root = etree.fromstring(xml.encode())
+    urls = {i.get("id"): i.get("DefaultValue") for i in root.iter("{*}Image") if i.get("DefaultValue")}
+    big = lambda el: urls[el.find("{*}Icon/{*}Image[@size='80']").get("resid")]  # noqa: E731
+    items = list(root.iter("{*}Item"))
+    buttons = [
+        el for el in root.iter("{*}Control") if el.get("{http://www.w3.org/2001/XMLSchema-instance}type") == "Button"
+    ]
+    assert items and all(big(el).endswith("-menu.png") for el in items)
+    assert buttons and all(re.search(r"-80\.png$", big(el)) for el in buttons)
+    img = Image.open(io.BytesIO(render_menu("functions")))
+    assert img.size == (32, 32) and round(img.info["dpi"][0]) == 144

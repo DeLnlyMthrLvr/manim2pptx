@@ -332,6 +332,20 @@ def render(name: str, size: int) -> bytes:
 MENU_SIZES = (16, 32, 80)  # what Office asks for on menu items (more sizes don't change how menus look)
 
 
+def render_menu(name: str) -> bytes:
+    """A menu item's picture for the 80 px slot. PowerPoint for Mac draws menu items with that slot's picture at
+    one point per pixel, so an 80 px icon made every item 80 points tall. This one is 32 px marked as 144 dpi:
+    16 points, like the Mac's own menus, and sharp on Retina screens. Windows menus use the 16 and 32 px slots."""
+    import io
+
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(render(name, 32)))
+    out = io.BytesIO()
+    img.save(out, "PNG", dpi=(144, 144))
+    return out.getvalue()
+
+
 def preset_icons() -> dict:
     from .preset_icons import ICONS as P
 
@@ -345,6 +359,8 @@ def build(out: Path = OUT) -> int:
         for size in SIZES if name in ICONS else MENU_SIZES:
             (out / f"{name}-{size}.png").write_bytes(render(name, size))
             n += 1
+        (out / f"{name}-menu.png").write_bytes(render_menu(name))
+        n += 1
     return n
 
 

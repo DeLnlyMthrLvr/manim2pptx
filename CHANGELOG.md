@@ -5,6 +5,16 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.9.2 (2026-12-22)
+
+After updating, quit PowerPoint once and reopen it: the ribbon's menus changed.
+
+- **Smaller ribbon menus on the Mac.** PowerPoint for Mac draws each menu item with the item's 80 px
+  picture at one point per pixel, so every item was about 80 points tall. Menu items now have a 32 px,
+  144 dpi picture in that slot: 16 points, like the Mac's own menus. Windows menus are unchanged.
+- **Sections removed.** PowerPoint drops them when the add-in inserts slides, so compiled decks no longer
+  carry them either. A way to group an animation's slides will come later.
+
 ## 0.9.1 (2026-12-22)
 
 - **Palette at the top of the form**, with its colours shown beside the menu (it was under the fields, as
