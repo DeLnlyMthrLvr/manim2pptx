@@ -351,8 +351,10 @@ class _Alloc:
 
 
 def res_map(frames: list[Snapshot], frame: Frame) -> dict[str, int]:
-    """One path grid per object for a whole play, from its largest on-screen extent, so
-    every keyframe of that object shares a coordinate grid (Morph-stable) at ~1/16 px."""
+    """One path grid per object for a whole scene, from its largest extent, so every shape of that object
+    that Morph may pair (keyframes, shims, a flipbook's closing states) shares a coordinate grid at ~1/16 px.
+    PowerPoint morphs a path point by point only between shapes on the same grid; otherwise it stretches a
+    picture of the old shape into the new one, which looks like a blurry zoom."""
     ext: dict[str, float] = {}
     for f in frames:
         for it in f.items:
@@ -412,7 +414,9 @@ def _phases(frames: list[Snapshot]):
     return ph, keys, by, cost
 
 
-def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False) -> SlideSpec:
+def _flipbook_slide(
+    frames: list[Snapshot], frame: Frame, offstage: bool = False, res: dict[str, int] | None = None
+) -> SlideSpec:
     """Exact-fidelity animation as native shapes.
 
     Each object has up to three parts: its opening state (one shape, visible from the start,
@@ -679,7 +683,7 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             if adaptive
             else None
         )
-        sx, sid = shape_xml(it, frame, alloc, name, descr=descr, geometry=geo)
+        sx, sid = shape_xml(it, frame, alloc, name, descr=descr, geometry=geo, res=(res or {}).get(it.name))
         n_shapes += 1
         return sx, sid, geo
 
@@ -889,7 +893,9 @@ def compile_scene(
     specs: list[SlideSpec] = []
     rep = Report()
 
-    first = _static_slide(ir.initial, frame, morph_names=True, res=res_map([ir.initial], frame))
+    # one grid per object for the whole scene: Morph pairs shapes across plays, not just within one
+    grid = res_map([ir.initial] + [f for p in ir.plays for f in p.frames], frame)
+    first = _static_slide(ir.initial, frame, morph_names=True, res=grid)
     first.tags = {"M2P_ROLE": "start"}
     specs.append(first)
     current = ir.initial
@@ -908,7 +914,7 @@ def compile_scene(
             # A Morph play costs two full keyframe slides. If every changing object compiles to a
             # native PowerPoint effect (fade, zoom, motion path, Write, progressive drawing),
             # one slide with no per-frame copies reproduces it more exactly and more cheaply.
-            probe = _flipbook_slide(_subsample(play.frames, ir.fps, flip_fps), frame, offstage=opts.offstage)
+            probe = _flipbook_slide(_subsample(play.frames, ir.fps, flip_fps), frame, offstage=opts.offstage, res=grid)
             if 'name="m2p frame ' not in probe.shapes:
                 strategy = "flipbook"
                 reasons = reasons + ["every change maps to a native effect: one slide, no per-frame copies"]
@@ -949,9 +955,8 @@ def compile_scene(
         if play.line:
             base_tags["M2P_LINE"] = str(play.line)  # lets the add-in show the code behind this slide
         if strategy == "morph":
-            rm = res_map(play.frames, frame)
             if opts.shims and not _same(current, start):
-                shim = _static_slide(start, frame, morph_names=True, res=rm)
+                shim = _static_slide(start, frame, morph_names=True, res=grid)
                 shim.tags = dict(base_tags, M2P_ROLE="shim")
                 specs[-1].leave = lead
                 shim.leave, shim.leave_ms = "auto", 0
@@ -962,7 +967,7 @@ def compile_scene(
             n = len(play.frames)
             for k in range(1, nk + 1):
                 snap = play.frames[int(round(k * (n - 1) / nk))]
-                key = _static_slide(snap, frame, morph_names=True, res=rm)
+                key = _static_slide(snap, frame, morph_names=True, res=grid)
                 key.arrive, key.arrive_ms = "morph", int(round(play.run_time * 1000 / nk))
                 key.tags = dict(base_tags, M2P_ROLE="keyframe", M2P_SUB=f"{k}/{nk}")
                 if k < nk:
@@ -971,7 +976,7 @@ def compile_scene(
             current = play.frames[-1]
         else:
             frames = _subsample(play.frames, ir.fps, flip_fps)
-            fb = _flipbook_slide(frames, frame, offstage=opts.offstage)
+            fb = _flipbook_slide(frames, frame, offstage=opts.offstage, res=grid)
             fb.tags = dict(base_tags, M2P_ROLE="flipbook", M2P_FRAMES=str(len(frames)))
             specs[-1].leave = lead
             specs.append(fb)
