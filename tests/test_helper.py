@@ -646,3 +646,44 @@ def test_menu_items_are_menu_sized_on_mac():
     assert buttons and all(re.search(r"-80\.png$", big(el)) for el in buttons)
     img = Image.open(io.BytesIO(render_menu("functions")))
     assert img.size == (32, 32) and round(img.info["dpi"][0]) == 144
+
+
+def test_restart_pulls_new_code_only_when_there_is_some(tmp_path):
+    import subprocess
+
+    from m2p_helper import cli
+
+    def git(*a, cwd):
+        subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one", cwd=origin)
+    git("clone", "-q", str(origin), str(clone), cwd=tmp_path)
+    assert cli._pull(str(clone)) is False  # already current
+    git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "two", cwd=origin)
+    assert cli._pull(str(clone)) is True  # new code came
+    git("checkout", "-q", "-b", "mine", cwd=clone)  # a branch with no upstream: carry on with the code on disk
+    assert cli._pull(str(clone)) is None
+
+
+def test_restart_waits_for_powerpoint_then_refreshes_the_ribbon(tmp_path, monkeypatch):
+    from m2p_helper import cli, ribbon
+
+    monkeypatch.setattr(cli, "OS", "mac")
+    monkeypatch.setattr(ribbon, "changed", lambda m, h: True)
+    running = iter([True, True, True, False, False])
+    monkeypatch.setattr(ribbon, "powerpoint_running", lambda: next(running))
+    done, said = [], []
+    monkeypatch.setattr(ribbon, "refresh", lambda m, h, say=print, force=False: done.append("refresh") or True)
+    monkeypatch.setattr(cli, "_open_powerpoint", lambda: done.append("open"))
+    monkeypatch.setattr(cli, "say", said.append)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    cli._refresh_ribbon(tmp_path / "manifest.xml", wait=True)
+    assert done == ["refresh", "open"] and "Quit PowerPoint" in said[0]  # refreshed once it closed, then reopened
+
+    done.clear()
+    monkeypatch.setattr(ribbon, "powerpoint_running", lambda: True)
+    cli._refresh_ribbon(tmp_path / "manifest.xml", wait=False)  # no terminal to wait in: leave it to the helper
+    assert done == [] and "helper refreshes it" in said[-1]

@@ -143,12 +143,12 @@ const App = {
       if (inst.frozen && !this.warnedFrozen) {
         this.warnedFrozen = true;
         this.notice(`The helper runs a frozen copy of your code, so <code>git pull</code> does not reach it. ` +
-          `In a terminal, run <code>m2p update</code> once.`, "bad");
+          `In a terminal, run <code>m2p restart</code> once.`, "bad");
       }
       if (h.behind && !this.warnedBehind) {
         this.warnedBehind = true;
         this.notice("The helper is still running the code from before your last <code>git pull</code>, so new " +
-          "features are missing. In a terminal, run <code>m2p update</code> (or <code>m2p restart</code>).", "bad");
+          "features are missing. In a terminal, run <code>m2p restart</code>.", "bad");
       }
       const rib = h.ribbon || {};
       if (rib.state === "waiting" && !this.warnedRibbon) {
@@ -157,7 +157,7 @@ const App = {
           "to see them: the helper refreshes the tab while PowerPoint is closed.");
       } else if (rib.state === "failed" && !this.warnedRibbonFail) {
         this.warnedRibbonFail = true;
-        this.notice(`The Manim tab could not be refreshed: ${esc(rib.message)} With PowerPoint closed, run <code>m2p ribbon</code> in a terminal.`, "bad");
+        this.notice(`The Manim tab could not be refreshed: ${esc(rib.message)} Run <code>m2p restart</code> in a terminal.`, "bad");
       }
       if (!this.pal) {
         try { this.pal = await API.palettes(); } catch (e) { this.pal = { builtin: [], custom: [], fonts: [] }; }

@@ -123,7 +123,7 @@ def refresh(manifest: Path, home: Path, say=print, force: bool = False) -> bool:
     if not force and not changed(manifest, home):
         return True
     if powerpoint_running():
-        say("The Manim tab has changed. Quit PowerPoint completely (on a Mac: Cmd+Q), then run: m2p ribbon")
+        say("The Manim tab has changed. Quit PowerPoint completely (on a Mac: Cmd+Q), then run: m2p restart")
         return False
     cleared, failed = clear_cache(manifest)
     if failed:

@@ -3,8 +3,8 @@
 m2p setup        certificate + trust, add-in registration, start at login (asks before each step)
 m2p serve        run the helper in the foreground (what the login item runs)
 m2p status       is it running, is it trusted, is the add-in registered
-m2p update       pull the latest code, make sure it is what runs, restart the helper and refresh the ribbon
-m2p restart      restart the background helper
+m2p restart      get the latest code if there is any, restart the helper, refresh the ribbon if it changed
+                 (`m2p update` is the same command)
 m2p manifest     write the add-in manifest (for Upload My Add-in, or a shared catalog)
 m2p open         open the studio (the add-in UI in a browser, downloads .pptx files)
 m2p uninstall    undo everything setup did
@@ -353,20 +353,18 @@ def cmd_serve(a):
     serve(port=a.port, workers=a.workers, http=a.http)
 
 
-def cmd_restart(a):
-    """Restart the background helper, e.g. after `git pull`, so it runs the new code."""
+def _restart_helper() -> bool:
+    """Restart the background helper (its login item), so it runs the code on disk."""
     if OS == "mac" and autostart_paths().exists():
         r = run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.manim2pptx.helper"], check=False)
     elif OS == "linux" and autostart_paths().exists():
         r = run(["systemctl", "--user", "restart", "manim2pptx.service"], check=False)
     else:
         say("No login item to restart. On Windows, sign out and in again, or stop the helper and run 'm2p serve'.")
-        return
-    say(
-        "Restarted. 'm2p status' shows the version it runs."
-        if r.returncode == 0
-        else "Could not restart it (see above)."
-    )
+        return False
+    if r.returncode != 0:
+        say("Could not restart the helper (see above).")
+    return r.returncode == 0
 
 
 def _commit(h: dict) -> str:
@@ -374,53 +372,109 @@ def _commit(h: dict) -> str:
     return f" (git {c})" if c else ""
 
 
-def cmd_update(a):
-    """Bring the running copy up to date: pull, (re)install editable if needed, refresh the ribbon, restart."""
+def _read(p: Path) -> bytes:
+    try:
+        return p.read_bytes()
+    except OSError:
+        return b""
+
+
+def _pull(repo: str) -> bool | None:
+    """Fast-forward the clone to the latest code. True if new code came, False if it was current, None if it
+    couldn't (no git, no network, local changes, a branch without upstream): then the code on disk is used."""
+    from .install import git_commit
+
+    if not shutil.which("git"):
+        say("git is not installed, so the latest code can't be fetched: using the code on disk.")
+        return None
+    before = git_commit(Path(repo))
+    r = subprocess.run(["git", "-C", repo, "pull", "--ff-only", "--quiet"], capture_output=True, text=True)
+    if r.returncode != 0:
+        why = (r.stderr or r.stdout).strip().splitlines()
+        say(f"Could not get the latest code ({why[0] if why else 'git pull failed'}): using the code on disk.")
+        return None
+    return git_commit(Path(repo)) != before
+
+
+def _open_powerpoint():
+    try:
+        if OS == "mac":
+            subprocess.Popen(["open", "-a", "Microsoft PowerPoint"])  # noqa: S607
+        elif OS == "windows":
+            subprocess.Popen(["cmd", "/c", "start", "", "powerpnt"])  # noqa: S607
+    except OSError:
+        pass
+
+
+def _refresh_ribbon(manifest: Path, wait: bool):
+    """If the Manim tab changed, clear PowerPoint's add-in cache so it shows the new one. That needs PowerPoint
+    closed: with `wait` (a terminal), wait for you to quit it, refresh, and open it again. A terminal also has
+    the permission macOS asks for, which the background helper may lack."""
+    import time
+
+    from . import ribbon
+
+    if OS not in ("mac", "windows") or not ribbon.changed(manifest, CONF):
+        return
+    was_open = bool(ribbon.powerpoint_running())
+    if was_open:
+        if not wait:
+            say("The Manim tab changed: quit PowerPoint and reopen it, and the helper refreshes it in between.")
+            return
+        say("The Manim tab changed. Quit PowerPoint (Cmd+Q on a Mac); it reopens with the new tab. Ctrl+C to skip.")
+        try:
+            deadline = time.time() + 15 * 60
+            while ribbon.powerpoint_running() and time.time() < deadline:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            say("\nSkipped: quit PowerPoint and reopen it later, and the helper refreshes the tab in between.")
+            return
+        if ribbon.powerpoint_running():
+            say("PowerPoint is still open: quit it and run 'm2p restart' again.")
+            return
+        time.sleep(1.5)  # let it finish writing its cache
+    if ribbon.refresh(manifest, CONF, say=say) and was_open:
+        _open_powerpoint()
+
+
+def cmd_restart(a):
+    """The one command after an update: get the latest code if there is any, reinstall only if needed, then
+    restart the helper and refresh whatever changed (add-in manifest, ribbon, VS Code extension)."""
     from . import install
 
     i = install.info()
     repo = i["source"]
-    if not repo:
-        say("This m2p was not installed from a git clone, so there is nothing to pull. Clone the repository and run")
-        say("`pip install -e .` in it, then `m2p setup`.")
-        return
-    say(f"Updating {repo}")
-    if shutil.which("git"):
-        if run(["git", "-C", repo, "pull", "--ff-only"], check=False).returncode != 0:
-            say(
-                "git pull did not go through (local changes, or another branch checked out?). Fix that, then run again."
-            )
-            return
-    else:
-        say("git is not installed here: pull the latest code yourself, then run `m2p update` again.")
-    if i["frozen"] or not i["editable"]:
-        say("Switching to an editable install, so future pulls take effect on their own:")
-        if run([sys.executable, "-m", "pip", "install", "-e", repo], check=False).returncode != 0:
-            say("pip could not install it (see above).")
-            return
-        for leftover in ("build", "manim2pptx.egg-info"):  # output of the old copy-install, never used again
-            shutil.rmtree(Path(repo) / leftover, ignore_errors=True)
-        # this process still has the old copy loaded: finish (ribbon, restart) in a fresh one, on the new code
-        return sys.exit(
-            subprocess.run([sys.executable, "-m", "m2p_helper", "update", "--port", str(a.port)]).returncode
-        )
+    if repo and not a.no_pull:
+        pyproject = Path(repo) / "pyproject.toml"
+        deps_before = _read(pyproject)
+        new = _pull(repo)
+        if new:
+            say(f"Got the latest code: {install.describe()}.")
+        reinstall = i["frozen"] or not i["editable"] or (new and _read(pyproject) != deps_before)
+        if reinstall:
+            say("Installing it (editable, so later updates take effect on their own):")
+            if run([sys.executable, "-m", "pip", "install", "-q", "-e", repo], check=False).returncode != 0:
+                say("pip could not install it (see above).")
+                return
+            for leftover in ("build", "manim2pptx.egg-info"):  # output of an old copy-install, never used again
+                shutil.rmtree(Path(repo) / leftover, ignore_errors=True)
+        if new or reinstall:  # this process has the old code loaded: finish on the new code
+            cmd = [sys.executable, "-m", "m2p_helper", "restart", "--no-pull", "--port", str(a.port)]
+            return sys.exit(subprocess.run(cmd).returncode)
     s = state()
     port = s.get("port", a.port)
     manifest = write_manifest(port)  # new presets or ribbon buttons
-    ribbon_ok = True
     if s.get("registered") and OS in ("windows", "mac"):
-        from . import ribbon
-
         register_addin(manifest)
-        ribbon_ok = ribbon.refresh(manifest, CONF, say=say)  # PowerPoint caches the old tab
     from . import vscode_ext
 
-    vscode_ext.install(CONF, say=say)  # the VS Code extension shares the helper's version
-    cmd_restart(a)
-    out = subprocess.run([sys.executable, "-m", "m2p_helper", "--version"], capture_output=True, text=True)
-    say("Now running: " + (out.stdout.strip() or "unknown"))
-    if ribbon_ok:
-        say("Quit PowerPoint completely and reopen it to load the new side panel and ribbon.")
+    if vscode_ext.installed_version(CONF) not in (None, __version__.split("+")[0]):
+        vscode_ext.install(CONF, say=say)  # it shares the helper's version
+    if _restart_helper():
+        out = subprocess.run([sys.executable, "-m", "m2p_helper", "--version"], capture_output=True, text=True)
+        say("Helper restarted: " + (out.stdout.strip() or "running"))
+    if s.get("registered"):
+        _refresh_ribbon(manifest, wait=sys.stdin.isatty())
 
 
 def _vscode_ext_row() -> str:
@@ -429,7 +483,7 @@ def _vscode_ext_row() -> str:
     v = vscode_ext.installed_version(CONF)
     if v is None:
         return "not installed ('m2p setup' installs it; so does the first Edit in VS Code)"
-    return f"{v}" + ("" if v == __version__.split("+")[0] else " (old: 'm2p update' refreshes it)")
+    return f"{v}" + ("" if v == __version__.split("+")[0] else " (old: 'm2p restart' refreshes it)")
 
 
 def cmd_ribbon(a):
@@ -484,7 +538,7 @@ def cmd_status(a):
         rows.append(("warning", install.FROZEN_WARNING.format(source=i["source"])))
     running = (h or {}).get("install", {})
     if h and (running.get("commit") != i["commit"] or h["version"] != i["version"]):
-        rows.append(("warning", "the running helper is not this code: run `m2p restart` (or `m2p update`)"))
+        rows.append(("warning", "the running helper is not this code: run `m2p restart`"))
     w = max(len(k) for k, _ in rows)
     for k, v in rows:
         say(f"{k:<{w}}  {v}")
@@ -558,8 +612,8 @@ def main(argv=None):
         ("setup", cmd_setup, "install certificate, add-in and login item"),
         ("serve", cmd_serve, "run the helper in the foreground"),
         ("status", cmd_status, "check the installation"),
-        ("update", cmd_update, "pull the latest code, make sure it runs, restart the helper"),
-        ("restart", cmd_restart, "restart the background helper"),
+        ("restart", cmd_restart, "get the latest code, restart the helper, refresh the ribbon if it changed"),
+        ("update", cmd_restart, "the same as restart"),
         ("ribbon", cmd_ribbon, "make PowerPoint show the current Manim tab (clears its add-in cache)"),
         ("manifest", cmd_manifest, "write the add-in manifest"),
         ("open", cmd_open, "open the studio in a browser"),
@@ -572,6 +626,8 @@ def main(argv=None):
         p.add_argument("--port", type=int, default=DEFAULT_PORT)
         if name in ("setup", "uninstall", "repair"):
             p.add_argument("--yes", action="store_true", help="answer yes to every question")
+        if name in ("restart", "update"):
+            p.add_argument("--no-pull", action="store_true", help="use the code on disk, don't fetch")
         if name == "serve":
             p.add_argument("--workers", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)))
             p.add_argument("--http", action="store_true", help="plain http, for testing in a browser only")
@@ -590,7 +646,7 @@ def main(argv=None):
             p.add_argument("--out")
     a = ap.parse_args(argv)
     i = install.info()
-    if i["frozen"] and a.cmd != "update":
+    if i["frozen"] and a.cmd not in ("update", "restart"):
         print("! " + install.FROZEN_WARNING.format(source=i["source"]) + "\n", file=sys.stderr)
     a.fn(a)
 

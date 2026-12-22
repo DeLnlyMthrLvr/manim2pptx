@@ -49,7 +49,8 @@ VS Code extension. Then restart PowerPoint:
 - **macOS:** open a presentation and choose **Home > Add-ins > Manim** once.
 - **Web:** **Home > Add-ins > More Settings > Upload My Add-in**, and pick `~/.manim2pptx/manifest.xml`.
 
-**To update:** `m2p update`, then quit PowerPoint completely (Cmd+Q on a Mac) and reopen it.
+**To update:** `m2p restart`. It gets the latest code and restarts what needs it. If the Manim tab changed
+while PowerPoint is open, it asks you to quit PowerPoint and opens it again once the tab is refreshed.
 
 ## Using it
 
@@ -104,9 +105,7 @@ You can add your own: a short Python class in `~/.manim2pptx/presets/` (see
 
 ```bash
 m2p status      # is everything running and trusted?
-m2p update      # update to the latest code and restart the helper
-m2p restart     # restart the helper
-m2p ribbon      # make PowerPoint show the current Manim tab (with PowerPoint closed)
+m2p restart     # get the latest code if there is any, restart the helper, refresh the ribbon (= m2p update)
 m2p repair deck.pptx --from folder   # bring a deck made with an older version up to date
 m2p open        # the same interface in a browser; downloads .pptx files
 m2p uninstall   # undo everything setup did
@@ -118,11 +117,11 @@ m2p uninstall   # undo everything setup did
 | --- | --- |
 | `pip install` fails building `pycairo` | Install Cairo and pkg-config (see Install). |
 | No Manim tab | macOS: **Home > Add-ins > Manim**. Windows: `m2p status`, and `m2p setup` again if not registered. |
-| New buttons don't show after an update | Quit PowerPoint completely and reopen it. Still old: quit, `m2p ribbon`, reopen. |
+| New buttons don't show after an update | Run `m2p restart` and quit PowerPoint when it asks. Still old: quit PowerPoint, `m2p ribbon`, reopen. |
 | "Cannot reach the helper" | `m2p status`; if it isn't running, `m2p serve` shows why. |
 | Certificate warning | Run `m2p setup` again. |
 | "The code imports 'talk', which is not installed" | An older deck: `m2p repair deck.pptx --from <folder with talk.py>`. |
-| Changes don't seem to apply after `git pull` | Use `m2p update`, not just `git pull`; `m2p status` says which code runs. |
+| Changes don't seem to apply after `git pull` | Run `m2p restart`; `m2p status` says which code runs. |
 
 ## More
 

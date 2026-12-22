@@ -3,7 +3,7 @@
 pip can install a git clone two ways. An editable install (`pip install -e .`) runs the clone's files, so a
 `git pull` plus a helper restart is a complete update. A plain `pip install .` copies the files into the
 environment: later pulls change the clone but not the copy, and the helper keeps running old code. This
-module tells the two apart, so `m2p`, `m2p status` and the side panel can say so, and `m2p update` can fix it.
+module tells the two apart, so `m2p`, `m2p status` and the side panel can say so, and `m2p restart` can fix it.
 """
 
 from __future__ import annotations
@@ -88,5 +88,5 @@ def describe(i: dict | None = None) -> str:
 
 FROZEN_WARNING = (
     "This m2p is a frozen copy of your clone at {source}: `git pull` does not reach it, so it keeps running "
-    "old code. Run `m2p update` once to switch to an editable install."
+    "old code. Run `m2p restart` once to switch to an editable install."
 )

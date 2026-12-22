@@ -5,6 +5,16 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.9.3 (2026-12-22)
+
+- **One command to update: `m2p restart`** (`m2p update` is the same command). It gets the latest code if
+  there is any, reinstalls only when the dependencies changed, finishes on the new code, updates the VS Code
+  extension when it's old and restarts the helper. If the Manim tab changed while PowerPoint is open, it
+  waits for you to quit PowerPoint, refreshes the tab from the terminal (macOS lets the terminal clear
+  PowerPoint's cache, not always the background helper) and opens PowerPoint again. No more `m2p ribbon`
+  after updates. If it can't pull (no network, local changes, your own branch), it says so and uses the code
+  on disk.
+
 ## 0.9.2 (2026-12-22)
 
 After updating, quit PowerPoint once and reopen it: the ribbon's menus changed.
