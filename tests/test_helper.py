@@ -563,3 +563,38 @@ def test_ribbon_refresh_clears_cache_and_keeps_other_addins(tmp_path, monkeypatc
     assert (wef / "someone_else.xml").read_text() == "<OfficeApp/>" and (wef / ribbon.OURS).read_text() == "new tab"
     (cache / "x").mkdir()
     assert ribbon.refresh(manifest, home, say=said.append) and (cache / "x").exists()  # unchanged: left alone
+
+
+def test_ribbon_watch_waits_for_powerpoint_to_close(tmp_path, monkeypatch):
+    """After an update, the helper refreshes the tab by itself once PowerPoint is closed."""
+    from m2p_helper import ribbon
+
+    cont = tmp_path / "Containers"
+    wef = cont / "com.microsoft.Powerpoint/Data/Documents/wef"
+    wef.mkdir(parents=True)
+    monkeypatch.setattr(ribbon, "OS", "mac")
+    monkeypatch.setattr(ribbon, "CONTAINERS", cont)
+    monkeypatch.setattr(ribbon, "MAC_WEF", wef)
+    manifest = tmp_path / "manifest.xml"
+    manifest.write_text("new tab")
+    running = [True]
+    monkeypatch.setattr(ribbon, "powerpoint_running", lambda: running[0])
+    w = ribbon.Watch(manifest, tmp_path, lambda: True)
+    assert w.check() is False and w.state == "waiting"
+    running[0] = False
+    w.check()
+    assert w.state == "current" and (wef / ribbon.OURS).read_text() == "new tab"
+    assert not ribbon.changed(manifest, tmp_path)
+    assert ribbon.Watch(manifest, tmp_path, lambda: False).check() is False  # never registered: nothing to do
+
+
+def test_every_preset_has_its_own_menu_icon():
+    import m2p_presets
+    from m2p_helper.icons import MENU_SIZES, OUT
+    from m2p_helper.preset_icons import ICONS
+
+    ids = {p["id"] for p in m2p_presets.catalog() if not p.get("user")}
+    assert {f"p_{i}" for i in ids} <= set(ICONS)
+    for name in ICONS:
+        for n in MENU_SIZES:
+            assert (OUT / f"{name}-{n}.png").exists(), f"{name}-{n}.png: run python -m m2p_helper.icons"

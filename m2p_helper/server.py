@@ -286,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
                     "workers": st["workers"],
                     "queued": st["queued"],
                     "ready": any(w["ready"] for w in st["workers"]),
+                    # the Manim tab: current, or waiting for PowerPoint to close to show new buttons
+                    "ribbon": getattr(H, "ribbon", None) and {"state": H.ribbon.state, "message": H.ribbon.message},
                 },
             )
         if p == "/api/presets":
@@ -471,6 +473,13 @@ def make_ssl_context(cert: Path, key: Path) -> ssl.SSLContext:
     return ctx
 
 
+def _registered() -> bool:
+    try:
+        return bool(json.loads((CONF / "setup.json").read_text()).get("registered"))
+    except (OSError, ValueError):
+        return False
+
+
 class _Server(ThreadingHTTPServer):
     """Each connection's TLS handshake happens in that connection's own thread, with a time limit.
 
@@ -512,6 +521,9 @@ def serve(
 ):
     scheme = "http" if http else "https"
     Handler.H = Helper(port, workers, scheme)
+    from . import ribbon
+
+    Handler.H.ribbon = ribbon.Watch(CONF / "manifest.xml", CONF, _registered).start()
     httpd = _Server(("127.0.0.1", port), Handler)
     if not http:
         cert = cert or CONF / "certs" / "localhost.pem"
