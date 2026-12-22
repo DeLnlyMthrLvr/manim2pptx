@@ -1,11 +1,17 @@
 # Changelog
 
-Versions follow semantic versioning: 0.x while the add-in is being tested in real PowerPoint.
+Versions follow semantic versioning. From 1.0.0, a breaking change (to presets, the slides' metadata or the
+commands) needs a new major version.
 The version lives only in `m2p_helper/__init__.py`. Bump it in every pull request that changes what
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
-## 0.9.3 (2026-12-22)
+## 1.0.0 (2026-12-22)
+
+The first stable release, after testing in real PowerPoint on the Mac. Highlights since 0.5.0 (details in
+the 0.9.x entries below): palettes of your own and a font for titles, footer and slide numbers, the side
+panel following light and dark mode, VS Code opening only the active presentation's code, menu-sized ribbon
+menus on the Mac, and one command to update.
 
 - **One command to update: `m2p restart`** (`m2p update` is the same command). It gets the latest code if
   there is any, reinstalls only when the dependencies changed, finishes on the new code, updates the VS Code
