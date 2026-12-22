@@ -201,6 +201,7 @@ def test_shutdown_leaves_no_worker_processes(tmp_path):
 
     from m2p_helper.jobs import JobManager
 
+    others = set(mp.active_children())  # e.g. the module's helper, which keeps running
     jm = JobManager(workers=2, cache_dir=tmp_path / "cache", user_dir=tmp_path / "presets")
     for _ in range(100):
         if all(w.ready for w in jm.workers):
@@ -208,4 +209,4 @@ def test_shutdown_leaves_no_worker_processes(tmp_path):
         time.sleep(0.2)
     jm.shutdown()
     time.sleep(1.0)
-    assert [p for p in mp.active_children() if p.is_alive()] == []
+    assert [p for p in mp.active_children() if p.is_alive() and p not in others] == []
