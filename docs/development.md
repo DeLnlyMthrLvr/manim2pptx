@@ -3,7 +3,7 @@
 ```bash
 pip install -e ".[dev]"
 ruff check . && ruff format --check .              # lint and formatting
-python -m pytest                                     # compiler, presets, helper (needs LaTeX)
+python -m pytest                                     # compiler, presets, helper, security (needs LaTeX)
 cd tests/js && npm install && node test_addin.mjs    # side panel against a mocked PowerPoint (needs Chrome)
 node tests/js/test_vscode_ext.cjs                    # the VS Code extension, against a stand-in VS Code API
 node tests/js/deck_check.mjs deck.pptx Scene1 Scene2 # a real deck: per-slide code, timed updates, a walk
@@ -20,6 +20,10 @@ and checks the slides that result. Set `CHROME=/path/to/chrome` if Chrome is not
 | Ribbon and preset icons | `python -m m2p_helper.icons` |
 | Schema check of a deck | `python tools/validate.py out.pptx` (schemas in `tests/schemas/`) |
 | Test and stress decks | `python tools/build_test_deck.py`, `python tools/build_stress_deck.py` |
+| README animation | `python tools/readme_animation.py` (writes `docs/images/slides.gif`) |
+
+CI (`.github/workflows/ci.yml`) runs the linter, the Python tests and both JavaScript suites on every push
+and pull request.
 
 ## Layout
 

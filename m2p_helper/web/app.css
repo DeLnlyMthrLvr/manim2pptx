@@ -148,3 +148,12 @@ textarea.code[readonly] { opacity: .75; }
 .m2p-editor[data-for="code-editor"] { height: 340px; }
 .m2p-editor[data-for="slide-editor"] { min-height: 160px; max-height: 420px; }
 .m2p-editor[data-for="slide-values"] { max-height: 170px; margin-top: 4px; }
+
+/* in-panel question (Office add-ins can't rely on the browser's confirm()) */
+.ask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.ask.hidden { display: none; }
+.ask-box { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 16px; max-width: 420px; width: 100%; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3); }
+.ask-box h3 { margin: 0 0 8px; font-size: 15px; }
+.ask-box p { margin: 0 0 8px; line-height: 1.4; }
+.ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.ask-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }

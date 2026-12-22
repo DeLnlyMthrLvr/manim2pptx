@@ -5,6 +5,40 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.5.0 (2026-12-22)
+
+Security review before the repository goes public. After updating, quit PowerPoint once and reopen it: the
+add-in now gets its key from the manifest, which the helper refreshes while PowerPoint is closed.
+
+- **Code from a presentation runs only when you allow it.** Re-render, Re-render all, Update and preview in
+  Live code, and the Code view after Edit used to run the Python stored in a deck without asking, and
+  opening an older slide in Live code ran it just to find each slide's line. The helper now refuses code it
+  hasn't been allowed to run (`trusted.json`, by fingerprint of the code and its helper modules); the panel
+  asks first, once per animation or for the whole presentation, and never runs it on its own. Code you write
+  and presets don't ask. `m2p repair` asks too, and remembers what it repaired.
+- **Fix: HTML injection in the side panel.** A preset id or theme colours read from a presentation were
+  inserted into the page as HTML. They are escaped now, and the page forbids inline script and inline event
+  handlers (Content-Security-Policy), so text from a presentation can't run there.
+- **The helper's key is no longer served to anyone who asks.** Any user or program on the computer could
+  fetch the add-in's page and read the key from it. The key now travels in the page address from the
+  manifest; the helper's folder, key, manifest, certificates and trust list are private to your account, and
+  private keys are created private (not locked afterwards). The unused "Helper address / Token" settings are
+  gone, and so is the `/manifest.xml` route.
+- **Preset LaTeX can't read files.** TeX runs in its paranoid mode for presets (and a preset's code edited in
+  Live code): no files outside its working folder, no shell commands. The old pattern filter could be got
+  round, and didn't cover every text field that is typeset.
+- **Fix: temporary files never deleted.** Every job left its code, helper modules and data files in the temp
+  folder (1.3 GB on one test machine). Jobs and repairs now clean up after themselves.
+- Expressions like `9^9^9` failed only after minutes of exact integer arithmetic; they now fail at once.
+- Presentation XML is read with entities, DTDs and network access off, whatever lxml version is installed.
+- Request checks: body size and type, render options within bounds (frame rate, preview sizes, mode).
+- In-panel questions replace `confirm()` and `prompt()`, which Office on the web blocks.
+- The macOS login item and the Linux service are written correctly for any path; the macOS log is trimmed.
+- Repository: README opens with an animation of real slides and what sets this approach apart; SECURITY.md,
+  THIRD_PARTY_NOTICES.md, CI on every push and pull request, package metadata; internal notes removed.
+- Tests run in their own helper folder; new security tests (key, trust, LaTeX, XML, temp files, requests)
+  and side-panel tests (foreign code never runs unasked, HTML in tags stays text).
+
 ## 0.4.1 (2026-12-22)
 
 - Every preset has its own icon in the ribbon's menus (change of basis, determinant, eigenvectors… no longer

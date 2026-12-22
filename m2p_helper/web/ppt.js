@@ -133,7 +133,9 @@ const PPT = (() => {
 
   function describe(sc) {
     const m = sc.meta;
-    const parse = (s, d) => { try { return s ? JSON.parse(s) : d; } catch (e) { return d; } };
+    const parse = (s, d) => { // tags may come from anywhere: only a plain object is taken
+      try { const v = s ? JSON.parse(s) : d; return v && typeof v === "object" && !Array.isArray(v) ? v : d; } catch (e) { return d; }
+    };
     return {
       uid: sc.uid, slides: sc.slides, metaId: sc.metaId, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
       kind: m.M2P_KIND || (m.M2P_PRESET ? "preset" : "code"), preset: m.M2P_PRESET || null,

@@ -1,12 +1,11 @@
 /* manim2pptx: talking to the local helper. The page is served by the helper itself, so calls are
- * same-origin; the token is written into the page by the helper when it serves it. */
+ * same-origin. The helper's key comes in this page's address (?k=), from the add-in's manifest or
+ * `m2p open`; the helper never writes it into a page, since anyone on this computer can fetch those. */
 "use strict";
 
 const API = (() => {
-  const meta = document.querySelector('meta[name="m2p-token"]');
-  let token = meta ? meta.content : "";
-  if (!token || token.startsWith("%%")) token = localStorage.getItem("m2p.token") || "";
-  const base = () => localStorage.getItem("m2p.helper") || "";        // "" = same origin
+  const token = new URLSearchParams(location.search).get("k") || "";
+  const base = () => "";
 
   class HelperError extends Error {
     constructor(msg, extra) { super(msg); Object.assign(this, extra || {}); }
@@ -75,9 +74,9 @@ const API = (() => {
     sceneSource: (preset, values) => call("POST", "/api/scene-source", { preset, values }),
     completions: () => call("GET", "/api/completions"),
     liveOpen: (body) => call("POST", "/api/live/open", body),
+    trusted: (source, deps) => call("POST", "/api/trust", { source, deps: deps || {} }),
     liveFile: (file, deps = []) => call("GET", `/api/live/file?file=${encodeURIComponent(file)}&deps=${encodeURIComponent(deps.join(","))}`),
     savePreset: (name, source) => call("POST", "/api/user-presets", { name, source }),
     hasToken: () => !!token,
-    setToken: (t) => { token = t; localStorage.setItem("m2p.token", t); },
   };
 })();

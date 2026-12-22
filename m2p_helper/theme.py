@@ -7,7 +7,7 @@ import io
 import posixpath
 import zipfile
 
-from lxml import etree
+from .xml import parse_part
 
 NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -23,7 +23,7 @@ def _rels(z, part):
     rp = posixpath.join(d, "_rels", f + ".rels")
     if rp not in z.namelist():
         return {}
-    x = etree.fromstring(z.read(rp))
+    x = parse_part(z, rp)
     return {
         r.get("Id"): (r.get("Type").rsplit("/", 1)[-1], posixpath.normpath(posixpath.join(d, r.get("Target"))))
         for r in x.findall("rel:Relationship", NS)
@@ -60,14 +60,14 @@ def _contrast_ok(fg: str, bg: str) -> bool:
 def read_theme(pptx: bytes) -> dict:
     """{"theme": {...}, "slide": {"w": emu, "h": emu}} for the deck's first slide master."""
     z = zipfile.ZipFile(io.BytesIO(pptx))
-    pres = etree.fromstring(z.read("ppt/presentation.xml"))
+    pres = parse_part(z, "ppt/presentation.xml")
     sz = pres.find("p:sldSz", NS)
     slide = {"w": int(sz.get("cx")), "h": int(sz.get("cy"))} if sz is not None else {"w": 12192000, "h": 6858000}
     prels = _rels(z, "ppt/presentation.xml")
     master = next((t for k, t in prels.values() if k == "slideMaster"), "ppt/slideMasters/slideMaster1.xml")
     mrels = _rels(z, master)
     theme_part = next((t for k, t in mrels.values() if k == "theme"), "ppt/theme/theme1.xml")
-    th = etree.fromstring(z.read(theme_part))
+    th = parse_part(z, theme_part)
     scheme = {}
     cs = th.find(".//a:clrScheme", NS)
     for name in ("dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"):
@@ -75,7 +75,7 @@ def read_theme(pptx: bytes) -> dict:
     scheme = {k: v or {"dk1": "000000", "lt1": "FFFFFF"}.get(k, "888888") for k, v in scheme.items()}
     major = th.find(".//a:majorFont/a:latin", NS)
     minor = th.find(".//a:minorFont/a:latin", NS)
-    m = etree.fromstring(z.read(master))
+    m = parse_part(z, master)
     cmap_el = m.find("p:clrMap", NS)
     cmap = dict(cmap_el.attrib) if cmap_el is not None else {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
 

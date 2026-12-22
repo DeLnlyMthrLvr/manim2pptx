@@ -35,7 +35,7 @@ def _version4(v: str) -> str:
     return ".".join(parts + ["0"] * (4 - len(parts)))
 
 
-def build_manifest(base_url: str, catalog: dict) -> str:
+def build_manifest(base_url: str, catalog: dict, key: str = "") -> str:
     base = base_url.rstrip("/")
     short: dict[str, str] = {}
     long: dict[str, str] = {}
@@ -193,7 +193,8 @@ def build_manifest(base_url: str, catalog: dict) -> str:
         ),
     ]
 
-    pane = f"{base}/addin/taskpane.html"
+    # the add-in's key travels in the page address: the helper never serves it, and this file is private
+    pane = f"{base}/addin/taskpane.html" + (f"?k={key}" if key else "")
     gs_title = s("GS.Title", "Manim animations are ready")
     gs_desc = lng(
         "GS.Desc",

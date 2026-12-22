@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import datetime as dt
 import ipaddress
-import os
 from pathlib import Path
 
 from cryptography import x509
@@ -17,13 +16,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from .private import private_dir, write_private
+
 CA_NAME = "manim2pptx local CA"
 
 
 def _write(path: Path, data: bytes, private: bool = False):
-    path.write_bytes(data)
-    if private and os.name != "nt":
-        path.chmod(0o600)
+    if private:
+        write_private(path, data)  # never readable by others, not even for a moment
+    else:
+        path.write_bytes(data)
 
 
 def _name(cn: str) -> x509.Name:
@@ -46,7 +48,7 @@ def paths(folder: Path) -> dict[str, Path]:
 
 def ensure(folder: Path, days: int = 825) -> dict[str, Path]:
     """Create the CA (once) and a fresh localhost certificate. Returns the file paths."""
-    folder.mkdir(parents=True, exist_ok=True)
+    private_dir(folder)
     p = paths(folder)
     now = dt.datetime.now(dt.timezone.utc)
     if p["ca"].exists() and p["ca_key"].exists():

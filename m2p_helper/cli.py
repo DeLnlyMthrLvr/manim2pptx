@@ -87,11 +87,11 @@ def write_manifest(port: int, out: Path = MANIFEST) -> Path:
     import m2p_presets
 
     from .manifest import build_manifest
+    from .private import write_private
 
-    xml = build_manifest(base_url(port), {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()})
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(xml, encoding="utf-8")
-    return out
+    catalog = {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()}
+    xml = build_manifest(base_url(port), catalog, key=_token())
+    return write_private(out, xml)  # it holds the add-in's key
 
 
 def trust_ca(ca: Path) -> bool:
@@ -208,6 +208,31 @@ def autostart_paths() -> Path:
     return Path.home() / ".config/systemd/user/manim2pptx.service"
 
 
+def launch_agent(cmd: list[str]) -> bytes:
+    """The macOS login item, written by plistlib so any path (spaces, &, <) is stored correctly."""
+    import plistlib
+
+    return plistlib.dumps(
+        {
+            "Label": "com.manim2pptx.helper",
+            "ProgramArguments": list(cmd),
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "EnvironmentVariables": {"PATH": "/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+            "StandardErrorPath": str(CONF / "helper.log"),
+        }
+    )
+
+
+def systemd_command(cmd: list[str]) -> str:
+    """ExecStart= with each argument quoted the way systemd reads it (paths may contain spaces)."""
+
+    def q(arg: str) -> str:
+        return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+    return " ".join(q(c) for c in cmd)
+
+
 def install_autostart() -> bool:
     p = autostart_paths()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -218,24 +243,14 @@ def install_autostart() -> bool:
         run(["wscript", p], check=False)
         return True
     if OS == "mac":
-        args = "".join(f"<string>{c}</string>" for c in cmd)
-        p.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.manim2pptx.helper</string>
-  <key>ProgramArguments</key><array>{args}</array>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/Library/TeX/texbin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StandardErrorPath</key><string>{CONF / "helper.log"}</string>
-</dict></plist>
-""")
+        p.write_bytes(launch_agent(cmd))
         run(["launchctl", "unload", p], check=False, capture_output=True)
         return run(["launchctl", "load", "-w", p], check=False).returncode == 0
     p.write_text(f"""[Unit]
 Description=manim2pptx helper (local server for the PowerPoint add-in)
 
 [Service]
-ExecStart={" ".join(cmd)}
+ExecStart={systemd_command(cmd)}
 Restart=on-failure
 
 [Install]
@@ -485,7 +500,7 @@ def cmd_manifest(a):
 def cmd_open(a):
     import webbrowser
 
-    webbrowser.open(f"{base_url(state().get('port', a.port))}/studio")
+    webbrowser.open(f"{base_url(state().get('port', a.port))}/addin/taskpane.html?studio=1&k={_token()}")
 
 
 def cmd_uninstall(a):
@@ -507,9 +522,17 @@ def cmd_repair(a):
     deck = Path(a.deck).expanduser()
     out = Path(a.out).expanduser() if a.out else deck
     folders = [Path(f).expanduser() for f in (a.from_ or [])] or [deck.parent]
+    if not ask(
+        f"Repairing runs the Python code stored in {deck.name}'s code animations, with your permissions. "
+        "Do that only for a presentation you or someone you trust made. Continue?",
+        a.yes,
+    ):
+        return
     say(f"Repairing {deck.name}: looking for helpers and files in {', '.join(map(str, folders))} and {CONF / 'lib'}")
     before = deck.stat().st_size
-    r = repair(deck, folders, out, say=say, files=not a.no_files)
+    from .trust import TrustStore
+
+    r = repair(deck, folders, out, say=say, files=not a.no_files, trust=TrustStore(CONF / "trusted.json"))
     after = out.stat().st_size
     say(
         f"{r['repaired']} animations repaired, {r['unchanged']} already complete, {r['failed']} failed. Saved {out}:"
@@ -547,7 +570,7 @@ def main(argv=None):
         p = sub.add_parser(name, help=help_)
         p.set_defaults(fn=fn)
         p.add_argument("--port", type=int, default=DEFAULT_PORT)
-        if name in ("setup", "uninstall"):
+        if name in ("setup", "uninstall", "repair"):
             p.add_argument("--yes", action="store_true", help="answer yes to every question")
         if name == "serve":
             p.add_argument("--workers", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)))

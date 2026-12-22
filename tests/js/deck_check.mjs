@@ -33,10 +33,18 @@ async function main() {
     await page.setRequestInterception(true);
     page.on("request", (req) => req.url().startsWith("https://appsforoffice.microsoft.com/")
       ? req.respond({ status: 200, contentType: "text/javascript", body: mock }) : req.continue());
+    // answer the panel's questions with their main button, as a person running their own deck would
+    await page.evaluateOnNewDocument(() => {
+      new MutationObserver(() => {
+        const box = document.querySelector("#ask");
+        if (!box || box.classList.contains("hidden")) return;
+        setTimeout(() => { const b = box.querySelector(".primary"); if (b && !box.classList.contains("hidden")) b.click(); }, 50);
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+    });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => { if (m.type() === "error" && !/404/.test(m.text())) errors.push(m.text()); });
-    await page.goto(`http://localhost:${PORT}/addin/taskpane.html`);
+    await page.goto(`http://localhost:${PORT}/addin/taskpane.html?k=${fs.readFileSync(path.join(HOME, "token"), "utf8").trim()}`);
     await page.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
     const b64 = fs.readFileSync(deckPath).toString("base64");
     let t = Date.now();
