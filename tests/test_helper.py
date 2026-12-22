@@ -604,3 +604,17 @@ def test_every_preset_has_its_own_menu_icon():
     for name in ICONS:
         for n in MENU_SIZES:
             assert (OUT / f"{name}-{n}.png").exists(), f"{name}-{n}.png: run python -m m2p_helper.icons"
+
+
+def test_helper_knows_when_the_clone_moved_on(tmp_path):
+    from m2p_helper.server import _behind
+
+    git = tmp_path / ".git"
+    (git / "refs/heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs/heads/main").write_text("aaaaaaa1111\n")
+    inst = {"source": str(tmp_path), "commit": "aaaaaaa"}
+    assert _behind(inst) is False
+    (git / "refs/heads/main").write_text("bbbbbbb2222\n")  # git pull, helper not restarted
+    assert _behind(inst) is True
+    assert _behind({"source": None, "commit": None}) is False  # not a clone: nothing to compare

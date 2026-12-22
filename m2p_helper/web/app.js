@@ -145,6 +145,11 @@ const App = {
         this.notice(`The helper runs a frozen copy of your code, so <code>git pull</code> does not reach it. ` +
           `In a terminal, run <code>m2p update</code> once.`, "bad");
       }
+      if (h.behind && !this.warnedBehind) {
+        this.warnedBehind = true;
+        this.notice("The helper is still running the code from before your last <code>git pull</code>, so new " +
+          "features are missing. In a terminal, run <code>m2p update</code> (or <code>m2p restart</code>).", "bad");
+      }
       const rib = h.ribbon || {};
       if (rib.state === "waiting" && !this.warnedRibbon) {
         this.warnedRibbon = true;
@@ -476,7 +481,8 @@ const App = {
     $("#opt-pacing").value = store.get("pacing", "markers");
     $("#opt-theme").value = store.get("look", this.inPPT ? "deck" : "dark");
     $("#opt-pacing").addEventListener("change", (e) => store.set("pacing", e.target.value));
-    $("#opt-theme").addEventListener("change", (e) => store.set("look", e.target.value));
+    $("#opt-theme").addEventListener("change", (e) => { // a new animation's choice becomes the default
+      if (!this.editing && e.target.value !== "slides") { store.set("look", e.target.value); this.renderPalettes(); } });
   },
 
   /** The theme sent with a job: the presentation's, or a palette with all its colours (so the slides keep
@@ -518,13 +524,27 @@ const App = {
     return el("span", { class: "pal-swatch", style: `background:${p.background}`, title: p.label },
       ...p.accents.slice(0, 4).map((a) => el("i", { style: `background:${a}` })));
   },
+  /** The palettes in Settings: the one in use for new animations is marked; Use makes another the default. */
   renderPalettes() {
     const pal = this.pal || { builtin: [], custom: [] };
-    const row = (p, mine) => el("div", { class: "pal-row" }, this.swatch(p), el("span", { class: "name", text: p.label }),
-      mine ? el("button", { class: "btn small", text: "Edit", onclick: () => this.editPalette(p) })
-           : el("button", { class: "btn small", text: "Copy", title: "Start a palette of your own from this one",
-                            onclick: () => this.editPalette({ ...p, id: null, label: `${p.label} (mine)` }) }));
-    $("#pal-list").replaceChildren(...pal.custom.map((p) => row(p, true)), ...pal.builtin.map((p) => row(p, false)));
+    const current = store.get("look", this.inPPT ? "deck" : "dark");
+    const use = (id) => el("button", { class: "btn small", text: "Use", title: "Use for new animations", onclick: () => this.useLook(id) });
+    const row = (p, extra) => el("div", { class: "pal-row" + (p.id === current ? " current" : "") },
+      p.accents ? this.swatch(p) : el("span", { class: "pal-swatch", text: "Aa" }), el("span", { class: "name", text: p.label }),
+      p.id === current ? el("span", { class: "in-use", text: "In use" }) : use(p.id), ...extra);
+    const edit = (p) => el("button", { class: "btn small", text: "Edit", onclick: () => this.editPalette(p) });
+    const copy = (p) => el("button", { class: "btn small", text: "Copy", title: "Start a palette of your own from this one",
+      onclick: () => this.editPalette({ ...p, id: null, label: `${p.label} (mine)` }) });
+    const rows = pal.custom.map((p) => row(p, [edit(p)])).concat(pal.builtin.map((p) => row(p, [copy(p)])));
+    if (this.inPPT) rows.unshift(row({ id: "deck", label: "Match this presentation", ...(this.deckTheme || {}) }, []));
+    $("#pal-list").replaceChildren(...rows);
+  },
+  useLook(id) {
+    store.set("look", id);
+    if (!this.editing) { $("#opt-theme").value = id; this.updateThemeHelp(); if (this.view === "form") { this.renderForm(); this.schedulePreview(); } }
+    this.renderPalettes();
+    const p = id === "deck" ? { label: "the presentation's own colours" } : this.palette(id);
+    this.notice(`New animations use ${esc(p ? p.label : id)}.`, "ok");
   },
   /** The palette editor: background, text, secondary text, grid and six accents, with a live sample. */
   editPalette(p) {
@@ -581,6 +601,9 @@ const App = {
   },
   updateThemeHelp() {
     const look = $("#opt-theme").value;
+    const shown = look === "deck" ? (this.deckTheme ? { label: "This presentation", ...this.deckTheme } : null)
+      : look === "slides" ? this.slidesTheme && { label: this.slidesTheme.name, ...this.slidesTheme } : this.palette(look);
+    $("#look-swatch").replaceChildren(...(shown && shown.accents ? [this.swatch(shown)] : []));
     const t = this.deckTheme;
     $("#theme-help").textContent = look !== "deck" ? "" : t ? `Colours and fonts read from this presentation (background ${t.background}).` :
       "Not read yet: Settings > Read theme from this presentation. Until then: dark.";
@@ -1371,6 +1394,7 @@ const App = {
     else { store.set("studioTheme", r.theme); store.set("studioSlide", r.slide); }
     $("#opt-theme").value = "deck";
     store.set("look", "deck");
+    this.renderPalettes();
     this.updateThemeHelp();
     if (this.preset) { this.renderForm(); this.schedulePreview(0); }
     this.notice(`Theme read: ${esc(r.theme.background)} background, accents ${esc(r.theme.accents.slice(0, 3).join(", "))}…; ` +

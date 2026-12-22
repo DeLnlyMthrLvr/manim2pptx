@@ -5,6 +5,16 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 0.9.1 (2026-12-22)
+
+- **Palette at the top of the form**, with its colours shown beside the menu (it was under the fields, as
+  "Look"). In Settings, the palette new animations use is marked **In use**, and **Use** picks another.
+- **The panel says when the helper is behind your code** (after a `git pull` without `m2p update`), so new
+  features aren't silently missing.
+- **Sections:** PowerPoint drops them when the add-in inserts slides (Office.js offers no way to make
+  sections), so only downloaded decks and the command-line compiler have them. Docs no longer promise more.
+- Ribbon menus are back to the icon sizes Office requires; the extra sizes didn't change how menus look.
+
 ## 0.9.0 (2026-12-22)
 
 Polish before 1.0. After updating, quit PowerPoint once and reopen it (the ribbon's icons changed).

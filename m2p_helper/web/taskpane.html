@@ -101,13 +101,14 @@
         <div id="editing" class="hint hidden"></div>
         <div class="cols">
           <div class="form-col">
+            <div class="field look-field"><label for="opt-theme">Palette</label>
+              <div class="look-row"><select id="opt-theme"><option value="deck">Match this presentation</option></select>
+                <span id="look-swatch"></span></div>
+              <div class="help" id="theme-help"></div></div>
             <form id="form" autocomplete="off"></form>
             <details class="group" id="look-group" open>
               <summary>Slides</summary>
               <div class="fields">
-                <div class="field"><label for="opt-theme">Look</label>
-                  <select id="opt-theme"><option value="deck">Match this presentation</option></select>
-                  <div class="help" id="theme-help"></div></div>
                 <div class="field"><label for="opt-pacing">Clicks</label>
                   <select id="opt-pacing">
                     <option value="markers">One click per step (recommended)</option>
@@ -193,7 +194,8 @@
         <label class="check"><input type="checkbox" id="foot-skip" checked> Leave the first slide clean</label>
       </div>
       <h3>Palettes</h3>
-      <p class="hint">Choose one per animation under <b>Look</b>. Make your own, or start from a copy of a built-in one.</p>
+      <p class="hint">New animations use the palette marked <b>In use</b>; each animation's form can pick another
+        (<b>Palette</b>, at the top). Make your own, or start from a copy of a built-in one.</p>
       <div id="pal-list" class="pal-list"></div>
       <div class="row"><button class="btn small" id="pal-new">New palette</button></div>
       <div id="pal-editor" class="pal-editor hidden">

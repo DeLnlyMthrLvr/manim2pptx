@@ -298,6 +298,8 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "version": __version__,
                     "install": H.install,
+                    # the clone has moved on since this helper started (pulled without `m2p update`)
+                    "behind": _behind(H.install),
                     "manim": _ver("manim"),
                     "python": sys.version.split()[0],
                     "uptime_s": round(time.time() - H.started),
@@ -540,6 +542,15 @@ def _registered() -> bool:
         return bool(json.loads((CONF / "setup.json").read_text()).get("registered"))
     except (OSError, ValueError):
         return False
+
+
+def _behind(inst: dict) -> bool:
+    from .install import git_commit
+
+    if not inst.get("source") or not inst.get("commit"):
+        return False
+    now = git_commit(Path(inst["source"]))
+    return bool(now) and now != inst["commit"]
 
 
 class _Server(ThreadingHTTPServer):
