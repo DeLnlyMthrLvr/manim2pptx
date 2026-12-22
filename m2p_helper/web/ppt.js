@@ -1,7 +1,7 @@
 /* manim2pptx: everything that touches PowerPoint (Office.js).
  *
  * Requirement sets used: PowerPointApi 1.2 (insertSlidesFromBase64, Slide.delete),
- * 1.3 (slide tags), 1.5 (selected slides). Outside PowerPoint (the browser studio) every function
+ * 1.3 (slide tags), 1.4 (text boxes: the footer), 1.5 (selected slides). Outside PowerPoint (the browser studio) every function
  * degrades gracefully: inPowerPoint() is false and the UI offers downloads instead. */
 "use strict";
 
@@ -242,6 +242,72 @@ const PPT = (() => {
     await PowerPoint.run(async (ctx) => { ctx.presentation.setSelectedSlides(ids); await ctx.sync(); });
   }
 
+  async function slideIds() {
+    return PowerPoint.run(async (ctx) => {
+      const slides = ctx.presentation.slides;
+      slides.load("items/id");
+      await ctx.sync();
+      return slides.items.map((s) => s.id);
+    });
+  }
+
+  const FOOTER = "M2P Footer", NUMBER = "M2P Slide Number";
+
+  /** Keep the footer and slide numbers on every slide in step with the deck (PowerPointApi 1.4 shapes).
+   *  cfg: {text, numbers, skipFirst, font, slide: {w, h} in EMU, colour(uid) -> "#RRGGBB"}. A slide's number
+   *  goes up on each slide that isn't part of the previous one's animation, so an animation's slides share
+   *  one. Boxes are found by name and changed only where they differ. Returns the number of changes. */
+  async function syncFooter(cfg) {
+    return PowerPoint.run(async (ctx) => {
+      const slides = ctx.presentation.slides;
+      slides.load("items/id");
+      await ctx.sync();
+      const uids = slides.items.map((s) => { const t = s.tags.getItemOrNullObject("M2P_SCENE_UID"); t.load("value"); return t; });
+      slides.items.forEach((s) => s.shapes.load("items/name"));
+      await ctx.sync();
+      const ours = slides.items.map((s) => ({ [FOOTER]: s.shapes.items.filter((x) => x.name === FOOTER),
+                                              [NUMBER]: s.shapes.items.filter((x) => x.name === NUMBER) }));
+      ours.forEach((o) => [...o[FOOTER], ...o[NUMBER]].forEach((sh) => { sh.textFrame.textRange.load("text"); sh.textFrame.textRange.font.load("color,name,size"); }));
+      await ctx.sync();
+
+      const W = cfg.slide.w / 12700, H = cfg.slide.h / 12700; // points
+      const size = Math.max(9, Math.min(14, Math.round(H * 0.022)));
+      const margin = W * 0.025, boxH = size * 2, top = H - margin * 0.6 - boxH;
+      const place = { [FOOTER]: { left: margin, top, width: W * 0.7, height: boxH, align: "Left" },
+                      [NUMBER]: { left: W - margin - W * 0.1, top, width: W * 0.1, height: boxH, align: "Right" } };
+      let n = 0, prev = null, changed = 0;
+      slides.items.forEach((s, i) => {
+        const uid = uids[i].isNullObject ? null : uids[i].value;
+        if (!uid || uid !== prev) n++;
+        prev = uid;
+        const show = !(cfg.skipFirst && i === 0);
+        const colour = cfg.colour(uid);
+        const want = { [FOOTER]: show && cfg.text ? cfg.text : "", [NUMBER]: show && cfg.numbers ? String(n) : "" };
+        for (const [name, text] of Object.entries(want)) {
+          const have = ours[i][name];
+          have.slice(text ? 1 : 0).forEach((sh) => { sh.delete(); changed++; }); // extras, or all when it's off
+          if (!text) continue;
+          let sh = have[0];
+          if (!sh) {
+            const at = place[name];
+            sh = s.shapes.addTextBox(text, { left: at.left, top: at.top, width: at.width, height: at.height });
+            sh.name = name;
+            sh.textFrame.verticalAlignment = "Middle";
+            sh.textFrame.wordWrap = false;
+            sh.textFrame.textRange.paragraphFormat.horizontalAlignment = at.align;
+            changed++;
+          } else if (sh.textFrame.textRange.text !== text) { sh.textFrame.textRange.text = text; changed++; }
+          const f = sh.textFrame.textRange.font;
+          if (!have[0] || (f.color || "").toUpperCase() !== colour.toUpperCase()) { f.color = colour; changed += have[0] ? 1 : 0; }
+          if (!have[0] || f.size !== size) f.size = size;
+          if (cfg.font && f.name !== cfg.font) { f.name = cfg.font; changed += have[0] ? 1 : 0; }
+        }
+      });
+      await ctx.sync();
+      return changed;
+    });
+  }
+
   /** Strip manim2pptx tags (before sending a deck outside the team); animations keep working. */
   async function removeMetadata() {
     return PowerPoint.run(async (ctx) => {
@@ -260,5 +326,6 @@ const PPT = (() => {
   }
 
   return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
-           setTags, selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64 };
+           setTags, selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64,
+           slideIds, syncFooter };
 })();

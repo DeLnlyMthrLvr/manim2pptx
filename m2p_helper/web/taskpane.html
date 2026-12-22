@@ -19,7 +19,6 @@
     <nav id="tabs" role="tablist">
       <button role="tab" data-view="slide" aria-selected="false" id="tab-slide" class="hidden">Live code</button>
       <button role="tab" data-view="gallery" aria-selected="true">Gallery</button>
-      <button role="tab" data-view="form" aria-selected="false" id="tab-form">Animation</button>
       <button role="tab" data-view="code" aria-selected="false">Code</button>
       <button role="tab" data-view="deck" aria-selected="false" id="tab-deck">Deck</button>
       <button role="tab" data-view="settings" aria-selected="false">Settings</button>
@@ -107,12 +106,7 @@
               <summary>Slides</summary>
               <div class="fields">
                 <div class="field"><label for="opt-theme">Look</label>
-                  <select id="opt-theme">
-                    <option value="deck">Match this presentation</option>
-                    <option value="dark">Dark (3Blue1Brown)</option>
-                    <option value="light">Light</option>
-                    <option value="chalk">Chalkboard</option>
-                  </select>
+                  <select id="opt-theme"><option value="deck">Match this presentation</option></select>
                   <div class="help" id="theme-help"></div></div>
                 <div class="field"><label for="opt-pacing">Clicks</label>
                   <select id="opt-pacing">
@@ -190,6 +184,31 @@
       <div class="row"><button class="btn" id="set-match">Read theme from this presentation</button>
         <label class="btn small hidden" id="set-upload-label">Read theme from a .pptx…<input type="file" id="set-upload" accept=".pptx" class="hidden"></label></div>
       <p class="hint" id="set-theme-info"></p>
+      <div id="set-footer" class="hidden">
+        <h3>Footer</h3>
+        <div class="field"><label for="foot-text">Text on every slide</label>
+          <input id="foot-text" type="text" maxlength="200" placeholder="Your name · you@university.edu">
+          <div class="help">Saved in this presentation, and kept up to date as slides are added, moved or deleted.</div></div>
+        <label class="check"><input type="checkbox" id="foot-numbers"> Slide numbers, one per animation</label>
+        <label class="check"><input type="checkbox" id="foot-skip" checked> Leave the first slide clean</label>
+      </div>
+      <h3>Palettes</h3>
+      <p class="hint">Choose one per animation under <b>Look</b>. Make your own, or start from a copy of a built-in one.</p>
+      <div id="pal-list" class="pal-list"></div>
+      <div class="row"><button class="btn small" id="pal-new">New palette</button></div>
+      <div id="pal-editor" class="pal-editor hidden">
+        <div class="field"><label for="pal-name">Name</label><input id="pal-name" type="text" maxlength="60"></div>
+        <div class="pal-colours" id="pal-colours"></div>
+        <div class="pal-sample" id="pal-sample"></div>
+        <div class="row"><button class="btn small primary" id="pal-save">Save</button>
+          <button class="btn small" id="pal-cancel">Cancel</button>
+          <button class="btn small danger" id="pal-delete">Delete</button></div>
+      </div>
+      <h3>Font</h3>
+      <div class="field"><label for="set-font">Slide titles and footer</label>
+        <select id="set-font"></select>
+        <input id="set-font-other" type="text" class="hidden" placeholder="Font name" maxlength="80">
+        <div class="help">Maths and labels keep LaTeX's font. If a computer lacks the font, PowerPoint substitutes one.</div></div>
       <h3>Defaults</h3>
       <div class="field"><label for="set-preview">Live preview</label>
         <select id="set-preview"><option value="still">Final frame while editing (fast)</option><option value="off">Only when I press Play</option></select></div>

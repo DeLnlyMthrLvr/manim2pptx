@@ -69,6 +69,15 @@ async function main() {
     await page.evaluate((b) => { window.__ppt.deckB64 = b; }, deckB64);
     await page.waitForFunction(() => document.querySelector("#status-text").textContent === "ready", { timeout: 60000 });
     ok("helper connects", true);
+    // the panel follows PowerPoint's theme: switch Office to dark (as when the OS goes dark) and back
+    const darkAfter = async (bg) => { await page.evaluate((c) => { Office.context.officeTheme = { bodyBackgroundColor: c, isDarkTheme: c !== "#ffffff" };
+      (window.__ppt.handlers.officeThemeChanged || []).forEach((f) => f()); }, bg); await sleep(100);
+      return page.evaluate(() => [document.documentElement.classList.contains("dark"), getComputedStyle(document.body).backgroundColor]); };
+    const [dark, darkBg] = await darkAfter("#262626");
+    ok("panel turns dark with PowerPoint", dark && darkBg !== "rgb(255, 255, 255)", darkBg);
+    await shot("00_dark");
+    const [light] = await darkAfter("#ffffff");
+    ok("and light again", !light);
     const cards = await page.$$eval(".card", (c) => c.length);
     ok("gallery lists every preset", cards >= 36, `${cards} cards`);
     const thumbs = await page.$$eval(".card .thumb", (t) => t.filter((x) => x.style.backgroundImage).length);
@@ -112,6 +121,54 @@ async function main() {
     const log1 = await page.evaluate(() => window.__ppt.log);
     ok("insert keeps source formatting", log1[0][2] === "KeepSourceFormatting", JSON.stringify(log1[0]));
     await shot("04_inserted");
+
+    // ----- palettes: the Look menu lists the built-in ones; a palette of your own is saved by the helper
+    const looks = await page.$$eval("#opt-theme option", (o) => o.map((x) => x.value));
+    ok("Look offers the built-in palettes", ["deck", "dark", "light", "chalk", "nord", "colorblind"].every((v) => looks.includes(v)), looks.join(","));
+    await page.select("#opt-theme", "nord");
+    const nord = await page.evaluate(() => App.themeFor());
+    ok("a palette sends all its colours", nord.name === "nord" && nord.background === "#2E3440" && nord.accents.length === 6, JSON.stringify(nord));
+    await page.click('#tabs [data-view="settings"]');
+    await page.click("#pal-new");
+    await page.$eval("#pal-name", (i) => { i.value = "Uni colours"; });
+    await page.$eval('#pal-colours input[data-k="background"]', (i) => { i.value = "#f4f1ea"; i.dispatchEvent(new Event("input")); });
+    await page.$eval("#pal-editor", (e) => e.scrollIntoView());
+    await shot("04a_palette_editor");
+    await page.click("#pal-save");
+    await page.waitForFunction(() => /Saved/.test(document.querySelector("#notice").textContent), { timeout: 10000 });
+    const saved = JSON.parse(fs.readFileSync(path.join(HOME, "palettes.json"), "utf8")).custom;
+    ok("a new palette is saved by the helper", saved.length === 1 && saved[0].label === "Uni colours" && saved[0].background === "#F4F1EA", JSON.stringify(saved));
+    const myLooks = await page.$$eval('#opt-theme optgroup[label="My palettes"] option', (o) => o.map((x) => x.textContent));
+    ok("your palettes appear under Look", myLooks.includes("Uni colours"), myLooks.join(","));
+    await page.select("#set-font", "Georgia");
+    await page.select("#opt-theme", saved[0].id);
+    const uni = await page.evaluate(() => App.themeFor());
+    ok("the chosen font goes with the theme", uni.background === "#F4F1EA" && uni.title_font === "Georgia", JSON.stringify(uni));
+    await shot("04b_palettes");
+    await page.select("#set-font", "");
+    await page.select("#opt-theme", "deck");
+
+    // ----- footer and smart slide numbers: one number per animation, none on the first slide
+    await page.evaluate(() => { window.__ppt.slides.push({ id: "900#", tags: {}, shapes: 2 }); }); // a slide of your own
+    await page.$eval("#foot-text", (i) => { i.value = "A. Castoldi · a@uni.dk"; i.dispatchEvent(new Event("change")); });
+    await page.click("#foot-numbers");
+    await page.waitForFunction(() => window.__ppt.slides.slice(1).every((s) => (s.boxes || []).length === 2), { timeout: 20000 });
+    const feet = await page.evaluate(() => window.__ppt.slides.map((s) => Object.fromEntries((s.boxes || []).map((b) => [b.name, b.text]))));
+    const nums = feet.map((f) => f["M2P Slide Number"] || "-");
+    ok("the first slide stays clean", Object.keys(feet[0]).length === 0, JSON.stringify(feet[0]));
+    ok("an animation's slides share one number", nums.slice(1, -1).every((n) => n === "1") && nums.at(-1) === "2", nums.join(" "));
+    ok("the footer text is on every other slide", feet.slice(1).every((f) => f["M2P Footer"] === "A. Castoldi · a@uni.dk"));
+    const box = await page.evaluate(() => window.__ppt.slides[1].boxes.find((b) => b.name === "M2P Slide Number"));
+    ok("numbers sit bottom right in the slide's colours", box.left > 500 && box.top > 450 && box.align === "Right" && /^#[0-9A-F]{6}$/i.test(box.font.color), JSON.stringify(box));
+    await page.evaluate(() => { const s = window.__ppt.slides; s.unshift(s.pop()); }); // move your slide to the front by hand
+    await page.waitForFunction(() => (window.__ppt.slides[1].boxes || []).some((b) => b.text === "2"), { timeout: 10000 });
+    const renum = await page.evaluate(() => window.__ppt.slides.map((s) => ((s.boxes || []).find((b) => b.name === "M2P Slide Number") || {}).text || "-"));
+    ok("numbers follow slides moved by hand", renum[0] === "-" && renum.slice(1).every((n) => n === "2"), renum.join(" "));
+    await page.click("#foot-numbers");
+    await page.$eval("#foot-text", (i) => { i.value = ""; i.dispatchEvent(new Event("change")); });
+    await page.waitForFunction(() => window.__ppt.slides.every((s) => !(s.boxes || []).length), { timeout: 10000 });
+    ok("turning the footer off removes it", true);
+    await page.evaluate(() => { window.__ppt.slides = window.__ppt.slides.filter((s) => s.id !== "900#"); });
 
     // ----- edit the selected animation through the ribbon command, then update it in place
     await page.evaluate((id) => { window.__ppt.selected = [id]; }, deck1[1].id);
@@ -231,8 +288,12 @@ async function main() {
     const link = await page.evaluate(() => window.App.sv.link);
     const fileText = fs.readFileSync(link.path, "utf8");
     ok("VS Code gets the animation as a file in the live folder", fileText.includes("class UnitCircle(") && link.path.startsWith(path.join(HOME, "live")), link.path);
-    ok("the live folder is a VS Code workspace with the right Python and a note for Claude",
-       fs.existsSync(path.join(HOME, "live/.vscode/settings.json")) && fs.existsSync(path.join(HOME, "live/CLAUDE.md")));
+    const deckDir = path.dirname(link.path);
+    const deckId = await page.evaluate(() => window.__ppt.settings["m2p.deckId"]);
+    ok("VS Code gets this presentation's folder only", path.dirname(deckDir) === path.join(HOME, "live") && deckDir.endsWith("_" + deckId) &&
+       link.file === `${path.basename(deckDir)}/${path.basename(link.path)}`, `${deckDir} ${link.file}`);
+    ok("the presentation's folder is a VS Code workspace with the right Python and a note for Claude",
+       fs.existsSync(path.join(deckDir, ".vscode/settings.json")) && fs.existsSync(path.join(deckDir, "CLAUDE.md")));
     ok("while linked, the code is edited in VS Code only (hidden in the panel)",
        await page.$eval("#slide-code-wrap", (e) => e.classList.contains("hidden")));
     await shot("05c_vscode_link");

@@ -122,14 +122,16 @@ missing line the first time you open it, for code it is allowed to run.
 
 ## VS Code link
 
-The **VS Code** button writes the animation to `~/.manim2pptx/live/`, a ready workspace (the helper's
-Python is its interpreter, and a `CLAUDE.md` explains the files to Claude), and opens it at the lines
-behind the slide in view. Each save updates the slides (**Update on save**); with **Follow slides** on,
+The **VS Code** button writes the animation to this presentation's own folder in `~/.manim2pptx/live/`
+(named after the presentation, and found again by an id kept in it, so renaming the file keeps its folder).
+VS Code opens that folder only, so the code of other presentations is out of reach. Each folder is a ready
+workspace (the helper's Python is its interpreter, and a `CLAUDE.md` explains the files to Claude), opened
+at the lines behind the slide in view. Each save updates the slides (**Update on save**); with **Follow slides** on,
 VS Code jumps to the code of whichever slide you select in PowerPoint.
 
 While linked, the code is edited in VS Code only. It comes back to the panel when you close the file's
 tab or window, quit VS Code, or press **Stop**. A small extension, *manim2pptx Live code*, tells the
-helper which of these files are open in a tab: it writes a list of open file names to
+helper which of these files are open in a tab: it writes a list of the open files (folder and name) to
 `~/.manim2pptx/live/.open/` every two seconds and does nothing else. Setup and update install it, and so
 does the first **VS Code** click. Without it (no `code` command, or VSCodium), the panel only notices when
 VS Code quits. If the `code` command isn't found, the panel shows the file's path to open by hand.
@@ -167,10 +169,15 @@ is read with entities off. The Code view runs your own Python on your machine, l
 | `POST /scene-source` | One animation as code: a preset with its values baked in |
 | `POST /live/open`, `GET /live/file` | Write an animation to the live folder and open it in VS Code; read it back after a save |
 | `GET`, `POST /user-presets` | List or save your presets |
+| `GET`, `POST /palettes` | The built-in palettes and fonts; list or save your own palettes |
 | `POST /cancel-group` | Cancel superseded previews |
 
 **Files** in `~/.manim2pptx` (or `$M2P_HOME`, private to you): `token`, `certs/`, `manifest.xml`,
-`trusted.json`, `presets/`, `live/`, `lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
+`trusted.json`, `palettes.json`, `presets/`, `live/`, `lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
+
+**Kept in each presentation** (Office document settings): its theme and slide size (`m2p.theme`,
+`m2p.slide`), footer (`m2p.footer`) and the id of its live folder (`m2p.deckId`). An animation's slides
+also carry the full palette it was made with, so it re-renders the same on a computer without that palette.
 
 ## What setup does
 

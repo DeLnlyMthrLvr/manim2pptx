@@ -68,6 +68,8 @@ const API = (() => {
     HelperError, call, run, pptx,
     health: () => call("GET", "/api/health", undefined, { timeout: 4000 }),
     presets: () => call("GET", "/api/presets"),
+    palettes: () => call("GET", "/api/palettes"),
+    savePalettes: (custom) => call("POST", "/api/palettes", { custom }),
     validate: (preset, values) => call("POST", "/api/validate", { preset, values }),
     theme: (pptx_b64) => call("POST", "/api/theme", { pptx_b64 }, { timeout: 120000 }),
     source: (id) => call("GET", `/api/source/${id}`),

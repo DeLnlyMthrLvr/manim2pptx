@@ -1,3 +1,3 @@
 """manim2pptx helper: local server for the PowerPoint add-in (presets, compiles, previews, setup)."""
 
-__version__ = "0.5.0"  # the one place the version lives; pyproject.toml reads it
+__version__ = "0.9.0"  # the one place the version lives; pyproject.toml reads it

@@ -50,9 +50,10 @@ def build_manifest(base_url: str, catalog: dict, key: str = "") -> str:
         return key
 
     def icon(name, sizes=SIZES):
+        rid = lambda n: f"I.{name[: 32 - 5 - len(str(n))]}.{n}"  # noqa: E731  (ids are at most 32 characters)
         for n in sizes:
-            images[f"I.{name}.{n}"[:32]] = f"{base}/icons/{name}-{n}.png"
-        return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{f"I.{name}.{n}"[:32]}"/>' for n in sizes) + "</Icon>"
+            images[rid(n)] = f"{base}/icons/{name}-{n}.png"
+        return "<Icon>" + "".join(f'<bt:Image size="{n}" resid="{rid(n)}"/>' for n in sizes) + "</Icon>"
 
     def preset_icon(pid, cat):  # its own picture; your own presets show their subject's
         own = f"p_{pid}"

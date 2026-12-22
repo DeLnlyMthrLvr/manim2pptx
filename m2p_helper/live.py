@@ -1,9 +1,11 @@
 """The live folder: animations as .py files that VS Code edits, so saving a file re-renders its slides.
 
-The add-in writes an animation's code here and asks the helper to open it in VS Code at the line of the slide
-in view. It then watches the file: when you save in VS Code, the add-in reads the new code and updates the
-slides. The folder is a ready VS Code workspace: the helper's Python is set as the interpreter (so manim and
-the presets autocomplete), and a CLAUDE.md tells Claude what the files are.
+Each presentation has its own folder inside it (live/<title>_<id>/), and VS Code opens only that folder, so
+what you can edit there is the code of the presentation you are working on. The add-in writes an
+animation's code to it and asks the helper to open it in VS Code at the line of the slide in view. It then
+watches the file: when you save in VS Code, the add-in reads the new code and updates the slides. Each folder
+is a ready VS Code workspace: the helper's Python is set as the interpreter (so manim and the presets
+autocomplete), and a CLAUDE.md tells Claude what the files are.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from pathlib import Path
 
 CLAUDE_MD = """# Manim animations from a PowerPoint deck
 
-Each `.py` file here is one animation in a PowerPoint presentation, linked by the manim2pptx add-in.
+Each `.py` file here is one animation in one PowerPoint presentation, linked by the manim2pptx add-in.
 Saving a file re-renders that animation's slides in PowerPoint (when "Update on save" is on).
 
 - One Manim `Scene` class per file. Keep the class name and the imports.
@@ -43,6 +45,8 @@ def _slug(text: str) -> str:
 
 
 class LiveFolder:
+    """One presentation's folder."""
+
     def __init__(self, root: Path):
         self.root = root
 
@@ -67,13 +71,6 @@ class LiveFolder:
 
     def file_for(self, name: str, uid: str) -> Path:
         return self.root / f"{_slug(name)}_{re.sub(r'[^A-Za-z0-9]', '', uid)[:8]}.py"
-
-    def resolve(self, rel: str) -> Path:
-        """A file inside the folder, from its name; anything else is refused."""
-        p = (self.root / rel).resolve()
-        if p.parent != self.root.resolve() or p.suffix != ".py":
-            raise ValueError("not a file of the live folder")
-        return p
 
     def write(self, name: str, uid: str, source: str) -> Path:
         self.ensure()
@@ -108,25 +105,6 @@ class LiveFolder:
                 st["mtime"] = max(st["mtime"], f.stat().st_mtime_ns)
         return st
 
-    def editor_open(self, name: str) -> bool | None:
-        """Is this live file open in a VS Code tab? From the companion extension's heartbeats (one file per
-        window, rewritten every 2 s). None when the extension has never run, so the add-in can't know."""
-        d = self.root / OPEN_DIR
-        if not d.is_dir():
-            return None
-        now, found = time.time(), False
-        for f in d.glob("*.json"):
-            try:
-                age = now - f.stat().st_mtime
-                if age > BEAT_STALE_S:  # that window closed or VS Code quit (or crashed)
-                    if age > 3600:
-                        f.unlink(missing_ok=True)
-                    continue
-                found = found or name in json.loads(f.read_text(encoding="utf-8")).get("open", [])
-            except (OSError, ValueError):
-                continue
-        return found
-
     def open_in_vscode(self, p: Path, line: int = 1) -> bool:
         """Open the folder and the file at `line` in VS Code. False if VS Code can't be found."""
         code = vscode_cli()
@@ -142,6 +120,52 @@ class LiveFolder:
             return True
         except OSError:
             return False
+
+
+class Live:
+    """The live folder: one folder per presentation, and the VS Code extension's reports of open files."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def deck(self, deck_id: str, title: str = "") -> LiveFolder:
+        """The folder of the presentation with this id (kept in the presentation), made the first time. Found
+        by its id, so renaming the presentation keeps its folder."""
+        did = re.sub(r"[^a-z0-9]", "", str(deck_id).lower())[:16] or "unsaved"
+        found = sorted(d for d in self.root.glob(f"*_{did}") if d.is_dir()) if self.root.is_dir() else []
+        return LiveFolder(found[0] if found else self.root / f"{_slug(title or 'presentation')}_{did}")
+
+    def resolve(self, rel: str) -> tuple[LiveFolder, Path]:
+        """A presentation's file from its path in the live folder ("deck_ab12/scene_cd34.py"); anything else,
+        such as a file outside the live folder or in a hidden folder, is refused."""
+        root = self.root.resolve()
+        p = (self.root / rel).resolve()
+        if p.suffix != ".py" or p.parent.parent != root or p.parent.name.startswith("."):
+            raise ValueError("not a file of the live folder")
+        return LiveFolder(p.parent), p
+
+    def rel(self, p: Path) -> str:
+        return p.resolve().relative_to(self.root.resolve()).as_posix()
+
+    def editor_open(self, p: Path) -> bool | None:
+        """Is this live file open in a VS Code tab? From the companion extension's heartbeats (one file per
+        window, rewritten every 2 s). None when the extension has never run, so the add-in can't know."""
+        d = self.root / OPEN_DIR
+        if not d.is_dir():
+            return None
+        names = {self.rel(p), p.name}  # extensions before 0.9 report bare file names
+        now, found = time.time(), False
+        for f in d.glob("*.json"):
+            try:
+                age = now - f.stat().st_mtime
+                if age > BEAT_STALE_S:  # that window closed or VS Code quit (or crashed)
+                    if age > 3600:
+                        f.unlink(missing_ok=True)
+                    continue
+                found = found or bool(names & set(json.loads(f.read_text(encoding="utf-8")).get("open", [])))
+            except (OSError, ValueError):
+                continue
+        return found
 
 
 _running_cache: tuple[float, bool | None] = (0.0, None)

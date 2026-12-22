@@ -173,23 +173,28 @@ def test_slides_point_at_their_code_line():
 def test_live_folder(tmp_path):
     import json
 
-    from m2p_helper.live import LiveFolder
+    from m2p_helper.live import Live
 
-    live = LiveFolder(tmp_path / "live")
-    f = live.write("Unit circle", "abc123xyz", "print(1)\n")
-    assert f.name == "unit_circle_abc123xy.py" and f.read_text() == "print(1)\n"
-    st = live.state(f)
+    live = Live(tmp_path / "live")
+    talk = live.deck("abc123", "Thesis talk")
+    f = talk.write("Unit circle", "abc123xyz", "print(1)\n")
+    assert f == tmp_path / "live/thesis_talk_abc123/unit_circle_abc123xy.py" and f.read_text() == "print(1)\n"
+    assert live.deck("abc123", "Renamed talk").root == talk.root  # found by its id
+    assert live.deck("zzz999", "Other talk").root != talk.root  # each presentation has its own folder
+    st = talk.state(f)
     assert st["source"] == "print(1)\n" and st["mtime"] > 0
-    settings = json.loads((tmp_path / "live/.vscode/settings.json").read_text())
-    assert settings["python.defaultInterpreterPath"] == sys.executable
-    assert (tmp_path / "live/CLAUDE.md").exists()
-    (tmp_path / "live/.vscode/settings.json").write_text('{"python.defaultInterpreterPath": "/mine"}')
-    live.ensure()  # never overwrites your own settings
-    assert "/mine" in (tmp_path / "live/.vscode/settings.json").read_text()
-    for bad in ("../x.py", "/etc/passwd", "notes.txt"):
+    ws = talk.root / ".vscode/settings.json"
+    assert json.loads(ws.read_text())["python.defaultInterpreterPath"] == sys.executable
+    assert (talk.root / "CLAUDE.md").exists()
+    ws.write_text('{"python.defaultInterpreterPath": "/mine"}')
+    talk.ensure()  # never overwrites your own settings
+    assert "/mine" in ws.read_text()
+    (tmp_path / "live/loose.py").write_text("x")
+    for bad in ("../x.py", "/etc/passwd", "thesis_talk_abc123/notes.txt", "loose.py", ".open/x.py", "a/b/c.py"):
         with pytest.raises(ValueError):
             live.resolve(bad)
-    assert live.resolve(f.name) == f.resolve()
+    folder, p = live.resolve("thesis_talk_abc123/" + f.name)
+    assert p == f.resolve() and folder.root == f.parent and live.rel(f) == "thesis_talk_abc123/" + f.name
 
 
 def test_install_detection():
@@ -516,22 +521,22 @@ def test_editor_open_from_extension_heartbeats(tmp_path):
     import os
     import time
 
-    from m2p_helper.live import LiveFolder
+    from m2p_helper.live import Live
 
-    live = LiveFolder(tmp_path / "live")
-    live.ensure()
-    assert live.editor_open("a.py") is None  # no extension: can't tell
+    live = Live(tmp_path / "live")
+    d = live.deck("d1", "Talk")
+    d.ensure()
+    a, c = d.root / "a.py", d.root / "c.py"
+    assert live.editor_open(a) is None  # no extension: can't tell
     beats = tmp_path / "live" / ".open"
     beats.mkdir()
-    assert live.editor_open("a.py") is False  # extension, no VS Code window
-    (beats / "1.json").write_text(json.dumps({"t": 0, "open": ["a.py"]}))
-    (beats / "2.json").write_text(json.dumps({"t": 0, "open": ["b.py"]}))
-    assert live.editor_open("a.py") is True and live.editor_open("c.py") is False
+    assert live.editor_open(a) is False  # extension, no VS Code window
+    (beats / "1.json").write_text(json.dumps({"t": 0, "open": ["talk_d1/a.py"]}))
+    (beats / "2.json").write_text(json.dumps({"t": 0, "open": ["other_d2/c.py"]}))
+    assert live.editor_open(a) is True and live.editor_open(c) is False  # same name, another presentation
     old = time.time() - 30
     os.utime(beats / "1.json", (old, old))  # that window closed (or VS Code quit) without saying so
-    assert live.editor_open("a.py") is False
-    settings = json.loads((tmp_path / "live/.vscode/settings.json").read_text())
-    assert settings["files.exclude"][".open"] is True
+    assert live.editor_open(a) is False
 
 
 def test_ribbon_refresh_clears_cache_and_keeps_other_addins(tmp_path, monkeypatch):
