@@ -1,6 +1,7 @@
 /* A small, faithful-enough mock of Office.js for PowerPoint, used by the UI tests.
  * insertSlidesFromBase64 really parses the .pptx (JSZip) and keeps each slide's tags, so the
- * add-in's metadata round trip (insert -> read tags -> edit -> replace) is tested on real files. */
+ * add-in's metadata round trip (insert -> read tags -> edit -> replace) is tested on real files.
+ * getFileAsync gives a real .pptx of the slides as they are now, with what a test added to them. */
 (() => {
   const NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const state = window.__ppt = { slides: [], selected: [], nextId: 256, settings: {}, log: [], deckB64: null, handlers: {}, bytesRead: 0, heavyRead: 0 };
@@ -10,7 +11,38 @@
     state.selected = [...ids];
     (state.handlers.documentSelectionChanged || []).forEach((fn) => fn({ type: "documentSelectionChanged" }));
   };
+  // what a person does to a slide: put a shape on it (its XML), rewrite its notes
+  const slide = (id) => state.slides.find((s) => s.id === id);
+  state.addShape = (id, sp) => { const s = slide(id); s.xml = s.xml.replace("</p:spTree>", sp + "</p:spTree>"); };
+  state.setNotes = (id, text) => { const s = slide(id); s.notes = s.notes.replace(/<a:t>[^]*<\/a:t>/, `<a:t>${text}</a:t>`); };
+  // copy and paste of slides: everything on them comes along, tags too
+  state.copy = (ids, at) => state.slides.splice(at, 0, ...ids.map((id) => ({ ...slide(id), tags: { ...slide(id).tags }, id: `${state.nextId++}#` })));
   window.__actions = {};
+
+  /** The open presentation: state.deckB64 with the slides of the mock in it, each one's file in a folder of its own. */
+  async function deckFile() {
+    const deck = await JSZip.loadAsync(state.deckB64, { base64: true });
+    if (!state.slides.length) return deck.generateAsync({ type: "uint8array" });
+    const text = (z, p) => z.file(p).async("string");
+    let types = await text(deck, "[Content_Types].xml"), rels = await text(deck, "ppt/_rels/presentation.xml.rels");
+    const extensions = new Set([...types.matchAll(/Extension="(\w+)"/g)].map((m) => m[1])), esc = (v) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/\n/g, "&#10;");
+    let add = "", ids = "";
+    for (const [n, s] of state.slides.entries()) {
+      for (const [p, f] of Object.entries(s.zip.files)) if (!f.dir && p !== "[Content_Types].xml") deck.file(`s${n}/${p}`, await f.async("uint8array"));
+      deck.file(`s${n}/${s.part}`, s.xml);
+      if (s.notesPart) deck.file(`s${n}/${s.notesPart}`, s.notes);
+      if (s.tagsPart) deck.file(`s${n}/${s.tagsPart}`, `<p:tagLst xmlns:p="${NS_P}">${Object.entries(s.tags).map(([k, v]) => `<p:tag name="${k}" val="${esc(v)}"/>`).join("")}</p:tagLst>`);
+      const t = await text(s.zip, "[Content_Types].xml");
+      add += [...t.matchAll(/<Override [^>]*>/g)].map((m) => m[0].replace('PartName="/', `PartName="/s${n}/`)).join("");
+      for (const m of t.matchAll(/<Default [^>]*Extension="(\w+)"[^>]*>/g)) if (!extensions.has(m[1])) { extensions.add(m[1]); add += m[0]; }
+      rels = rels.replace("</Relationships>", `<Relationship Id="mock${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/s${n}/${s.part}"/></Relationships>`);
+      ids += `<p:sldId id="${parseInt(s.id, 10)}" r:id="mock${n}"/>`;
+    }
+    deck.file("[Content_Types].xml", types.replace("</Types>", add + "</Types>"));
+    deck.file("ppt/_rels/presentation.xml.rels", rels);
+    deck.file("ppt/presentation.xml", (await text(deck, "ppt/presentation.xml")).replace(/<p:sldIdLst>.*<\/p:sldIdLst>/s, `<p:sldIdLst>${ids}</p:sldIdLst>`));
+    return deck.generateAsync({ type: "uint8array" });
+  }
 
   async function parsePptx(b64) {
     const zip = await JSZip.loadAsync(b64, { base64: true });
@@ -28,15 +60,18 @@
     for (const sid of pres.getElementsByTagNameNS(NS_P, "sldId")) {
       const rid = sid.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
       const part = prels.find((r) => r.id === rid).target;
-      const tags = {};
+      const tags = {}, from = { zip, part, sourceId: `${sid.getAttribute("id")}#` };
       for (const r of await rels(part)) {
+        if (r.type.endsWith("/notesSlide")) { from.notesPart = r.target; from.notes = await zip.file(r.target).async("string"); }
         if (r.type.endsWith("/tags")) {
+          from.tagsPart = r.target;
           const t = await xml(r.target);
           for (const tg of t.getElementsByTagNameNS(NS_P, "tag")) tags[tg.getAttribute("name")] = tg.getAttribute("val");
         }
       }
+      from.xml = await zip.file(part).async("string");
       const doc = await xml(part);
-      out.push({ tags, shapes: doc.getElementsByTagNameNS(NS_P, "sp").length + doc.getElementsByTagNameNS(NS_P, "pic").length,
+      out.push({ ...from, tags, shapes: doc.getElementsByTagNameNS(NS_P, "sp").length + doc.getElementsByTagNameNS(NS_P, "pic").length,
                  hasTiming: doc.getElementsByTagNameNS(NS_P, "timing").length > 0 });
     }
     return out;
@@ -113,8 +148,9 @@
             .map((s) => slideProxy(s, queue))),
           setSelectedSlides: (ids) => queue.push(() => { state.selected = [...ids]; }),
           insertSlidesFromBase64: (b64, opts) => queue.push(async () => {
-            const parsed = await parsePptx(b64);
-            const fresh = parsed.map((p) => ({ id: `${state.nextId++}#`, tags: p.tags, shapes: p.shapes, hasTiming: p.hasTiming }));
+            const only = opts && opts.sourceSlideIds;
+            const parsed = (await parsePptx(b64)).filter((p) => !only || only.includes(p.sourceId));
+            const fresh = parsed.map((p) => ({ ...p, id: `${state.nextId++}#` }));
             let at = state.slides.length;
             if (opts && opts.targetSlideId) {
               const i = state.slides.findIndex((s) => s.id === opts.targetSlideId);
@@ -151,8 +187,9 @@
           set: (k, v) => { state.settings[k] = v; },
           saveAsync: (cb) => cb && cb({ status: "succeeded" }),
         },
-        getFileAsync: (type, opts, cb) => {
-          const bytes = Uint8Array.from(atob(state.deckB64), (c) => c.charCodeAt(0));
+        getFileAsync: async (type, opts, cb) => {
+          if (state.noFile) return cb({ status: "failed", error: { message: state.noFile } });
+          const bytes = await deckFile();
           const size = opts.sliceSize, n = Math.ceil(bytes.length / size);
           cb({ status: "succeeded", value: {
             sliceCount: n, size: bytes.length, closeAsync: () => {},

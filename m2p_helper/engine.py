@@ -269,9 +269,7 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
 
         gen = scene_source(pm, cls.ID, values)
         cls = _load_code(gen["source"], gen["scene"])
-        notes = cls.NOTES or cls.DESCRIPTION
-        with contextlib.suppress(KeyError, IndexError, ValueError):
-            notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
+        notes = preset_notes(cls, values)
     else:
         cls = _load_code(spec.get("source", ""), spec.get("scene") or None, spec.get("deps"), spec.get("files"))
         # values baked into the code (a preset turned into code) count like form values: title, tags
@@ -316,22 +314,24 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         ir.deps
     )  # helper modules stored with the slides (so the helper can trust what it stored)  # play index -> line of code that called it (Live code, old slides)
 
+    from m2p_presets.core import Theme
+
+    th = Theme.from_dict(theme)
+    title = str(values.get("title", "") or "").strip()
     if preview in ("still", "animation"):
         from . import preview as pv
 
+        shown = pv.Title(title, th.text, th.accent(1), th.title_font, sw) if title else None
+
         progress("preview", 0.6)
-        out["still"] = pv.data_url("image/png", pv.still_png(ir, int(opts.get("preview_width", 640))))
+        out["still"] = pv.data_url("image/png", pv.still_png(ir, int(opts.get("preview_width", 640)), shown))
         if preview == "animation":
-            out["animation"] = pv.data_url("image/webp", pv.animation_webp(ir, int(opts.get("anim_width", 480))))
+            out["animation"] = pv.data_url("image/webp", pv.animation_webp(ir, int(opts.get("anim_width", 480)), shown))
     t_prev = time.time()
 
     if do_compile:
         progress("compiling", 0.75)
         frame = Frame(ir.frame_width, ir.frame_height, sw)
-        from m2p_presets.core import Theme
-
-        th = Theme.from_dict(theme)
-        title = str(values.get("title", "") or "").strip()
         overlay = (
             title_overlay(frame, title, color=th.text, muted=th.muted, accent=th.accent(1), font=th.title_font)
             if title
@@ -376,6 +376,14 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
     }
     progress("done", 1.0)
     return out
+
+
+def preset_notes(cls, values: dict) -> str:
+    """The speaker notes written on a preset's slides."""
+    notes = cls.NOTES or cls.DESCRIPTION
+    with contextlib.suppress(KeyError, IndexError, ValueError):
+        notes = notes.format(**{k: _fmt(v) for k, v in values.items()})
+    return notes
 
 
 def _label(cls, name):

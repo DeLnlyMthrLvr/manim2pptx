@@ -25,8 +25,10 @@ import re
 import secrets
 import ssl
 import sys
+import tempfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -46,6 +48,7 @@ THUMBS_DIR = Path(__file__).resolve().parent / "thumbs"
 ICONS_DIR = Path(__file__).resolve().parent / "icons"
 CONF = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx"))
 MAX_BODY = 100 * 1024 * 1024
+MAX_DECK = 1024 * 1024 * 1024  # a whole presentation, sent as it is and kept on disk while it is read
 FRAME_ANCESTORS = (
     "'self' https://*.officeapps.live.com https://*.office.com https://*.office365.com "
     "https://*.sharepoint.com https://*.microsoft.com https://*.cloud.microsoft https://*.office.net"
@@ -180,6 +183,46 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("the request body must be a JSON object")
         return body
 
+    def _keep(self, job_id: str, q: dict):
+        """A finished job's slides with what you added to the old ones (keep.py). The body is the presentation
+        itself (.pptx bytes); ?slides= says which slides are the animation's, ?uid= which animation it is."""
+        from .keep import DeckChanged, keep
+
+        with tempfile.TemporaryFile() as f:
+            left = int(self.headers.get("Content-Length") or 0)
+            if not 0 < left <= MAX_DECK:
+                raise ValueError("the presentation is too large to read")
+            while left:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    raise ValueError("the presentation did not arrive completely")
+                f.write(chunk)
+                left -= len(chunk)
+            job = self.H.jobs.get(job_id)
+            if job is None or job.state != "done" or not job.result or "pptx_b64" not in job.result:
+                return self._err(404, "no slides for this job")
+            numbers = [int(n) for n in q.get("slides", [""])[0].split(",") if n.isdigit()]
+            try:
+                data, report = keep(
+                    f, numbers, q.get("uid", [""])[0], base64.b64decode(job.result["pptx_b64"]), self._notes_for
+                )
+            except DeckChanged as e:
+                return self._err(409, str(e))
+            except zipfile.BadZipFile:
+                raise ValueError("the presentation could not be opened") from None
+        report["report"] = job.result.get("report")
+        return self._json(200, {"pptx_b64": base64.b64encode(data).decode("ascii"), **report})
+
+    def _notes_for(self, tags: dict) -> str | None:
+        """The notes an older version wrote on a preset's slides, to tell them from yours."""
+        from .engine import preset_notes
+
+        cls = self.H.presets.REGISTRY.get(tags.get("M2P_PRESET", ""))
+        try:
+            return preset_notes(cls, json.loads(tags.get("M2P_VALUES", "{}"))) if cls else None
+        except (ValueError, AttributeError, TypeError):
+            return None
+
     def _authorized(self) -> bool:
         return secrets.compare_digest(self.headers.get("X-M2P-Token", ""), self.H.token)
 
@@ -242,6 +285,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(404, "not found")
             return None
         try:
+            m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})/keep", p)
+            if m:
+                return self._keep(m.group(1), parse_qs(urlparse(self.path).query))
             body = self._body()
             return self._api_post(p, body)
         except ValueError as e:

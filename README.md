@@ -9,7 +9,7 @@ animated with PowerPoint's own Morph transitions and timed effects.
 **Not a video.** Animations usually reach a talk as rendered clips, which stutter, fail to play on the
 lecture-hall computer, can't be touched afterwards and make decks heavy. Here the slides hold vector shapes
 and transitions: they play like any other slides, stay sharp on any projector, keep decks small, and every
-shape is still a shape you can select, annotate or restyle (a rebuild redraws them).
+shape is still a shape you can select, annotate or restyle.
 
 **Not a separate presentation.** The animations live in the same .pptx as the rest of your slides, with your
 theme's colours and fonts, so you present, share and edit one ordinary PowerPoint file. Colleagues need
@@ -17,7 +17,8 @@ nothing installed to open or present it.
 
 **Still editable later.** Each animation carries its settings and its code inside the .pptx. Select one of
 its slides months later, change a value in a form, or edit the few lines of code behind that slide (in the
-side panel or in VS Code), and only those slides are rebuilt, in place.
+side panel or in VS Code), and only those slides are rebuilt, in place. The text boxes, pictures and notes you
+added to them stay.
 
 **Usable without writing code.** 36 ready-made animations with forms and a live preview cover functions,
 calculus, linear algebra, statistics, signals, 3D and machine learning. Your own Manim scenes work too.
@@ -71,6 +72,10 @@ back to the panel when you close the file. VS Code gets only this presentation's
 **Code from other people's presentations.** A code animation keeps its Python in the slides, so before
 running code that came with a presentation (to update or re-render it), the panel asks you. Presets never
 need asking. More in [SECURITY.md](SECURITY.md).
+
+**Add your own.** The slides are ordinary slides: put text boxes, pictures, charts or notes on them, animate
+them, reword a title. When the animation is rebuilt, all of that is carried over to the new slides. The drawn
+shapes themselves are drawn again, so if you moved or recoloured one, the panel asks before replacing it.
 
 **Change what you inserted.** **Edit selected** reopens a preset's form; **Re-render** rebuilds an
 animation (after a theme change, say); **Animations in deck** lists them all; **Remove metadata** strips

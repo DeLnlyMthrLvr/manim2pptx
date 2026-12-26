@@ -6,6 +6,22 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.1.0 (2026-12-26)
+
+- **A rebuild keeps what you added to an animation's slides.** Updating an animation used to delete its slides
+  with everything on them. Now your text boxes, pictures, tables, charts, links and shapes move to the new
+  slides, at the same step and in the same layer, with their animations. So do notes you wrote, titles you
+  changed on the slide, transitions, backgrounds, hidden slides, and slides of your own between the animation's.
+- **The panel asks before anything is lost.** If you moved or recoloured a drawn shape or changed its effects, or a slide has
+  comments, it lists what can't be kept, slide by slide: replace, keep both versions, or cancel. It asks too
+  when the presentation can't be read.
+- **Real titles.** A slide's title is now a PowerPoint title placeholder, so outline view, the slide list,
+  *Insert > Link* and screen readers know each slide by name. The preview shows it too.
+- **Fix: rebuilding a copied animation deleted the original too.** A copy pasted elsewhere in the deck kept the
+  original's id. Copies are now animations of their own.
+- Slides made before 1.1 keep what you added as well, but changes to their drawn shapes can't be noticed.
+  Re-render them once to get real titles.
+
 ## 1.0.2 (2026-12-22)
 
 - **Fix: Morph after another animation still turned into a blurry zoom** (1.0.1 fixed only part of it).

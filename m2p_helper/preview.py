@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import base64
 import io
+from typing import NamedTuple
 
 import cairo
 import numpy as np
 from PIL import Image
+
+from manim2pptx.overlay import rule_place, title_place, title_points
 
 
 def _rgba(c):
@@ -43,7 +46,40 @@ def _source(ctx, item, colors, grad):
         ctx.set_source_rgba(*_rgba(colors[0]))
 
 
-def render_snapshot(snap, ir, width: int = 640) -> Image.Image:
+class Title(NamedTuple):
+    """The slide's title, as the preview draws it (overlay.py puts the real one on the slides)."""
+
+    text: str
+    color: str
+    accent: str
+    font: str
+    slide_w: int
+
+    def draw(self, ctx, width: int):
+        k = width / self.slide_w  # pixels per EMU
+        x, y, w, h = (v * k for v in title_place(self.slide_w))
+        size = title_points(self.slide_w) * 12700 * k
+        ctx.identity_matrix()
+        ctx.select_font_face(self.font, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        ctx.set_font_size(size)
+        long = ctx.text_extents(self.text).x_advance
+        if long > w:  # PowerPoint shrinks a title that doesn't fit
+            ctx.set_font_size(size * w / long)
+        ctx.set_source_rgb(*_rgb(self.color))
+        ctx.move_to(x, y + h - ctx.font_extents()[1])
+        ctx.show_text(self.text)
+        _, ry, rw = rule_place(self.slide_w)
+        ctx.set_source_rgb(*_rgb(self.accent))
+        ctx.rectangle(x, ry * k - 28575 * k / 2, rw * k, 28575 * k)
+        ctx.fill()
+
+
+def _rgb(hex_color: str):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i : i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+def render_snapshot(snap, ir, width: int = 640, title: Title | None = None) -> Image.Image:
     """RGB image of one snapshot."""
     fw, fh = ir.frame_width, ir.frame_height
     height = int(round(width * fh / fw))
@@ -81,6 +117,8 @@ def render_snapshot(snap, ir, width: int = 640) -> Image.Image:
             _source(ctx, it, it.stroke, it.grad)
             ctx.set_line_width(it.stroke_width)
             ctx.stroke()
+    if title:
+        title.draw(ctx, width)
     surf.flush()
     buf = np.frombuffer(surf.get_data(), np.uint8).reshape(height, surf.get_stride() // 4, 4)[:, :width]
     return Image.fromarray(buf[:, :, [2, 1, 0]].copy(), "RGB")
@@ -130,16 +168,16 @@ def timeline(ir, fps: float = 12.0, max_frames: int = 240):
     return out
 
 
-def still_png(ir, width: int = 640) -> bytes:
+def still_png(ir, width: int = 640, title: Title | None = None) -> bytes:
     snap = ir.plays[-1].post if ir.plays else ir.initial
     bio = io.BytesIO()
-    render_snapshot(snap, ir, width).save(bio, "PNG")
+    render_snapshot(snap, ir, width, title).save(bio, "PNG")
     return bio.getvalue()
 
 
-def animation_webp(ir, width: int = 480, fps: float = 12.0, max_frames: int = 240) -> bytes:
+def animation_webp(ir, width: int = 480, title: Title | None = None, fps: float = 12.0, max_frames: int = 240) -> bytes:
     """Animated WebP (falls back to GIF if this Pillow cannot write animated WebP)."""
-    frames = [render_snapshot(s, ir, width) for s in timeline(ir, fps, max_frames)]
+    frames = [render_snapshot(s, ir, width, title) for s in timeline(ir, fps, max_frames)]
     frames += [frames[-1]] * int(fps)  # hold the end for a second
     bio = io.BytesIO()
     try:

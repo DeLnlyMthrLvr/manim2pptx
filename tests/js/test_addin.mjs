@@ -214,6 +214,63 @@ async function main() {
        `${deck1.length} -> ${deck2.length} slides`);
     ok("updated slides hold the new values", JSON.parse(deck2[0].tags.M2P_VALUES).counts.join(",") === "3,9,27");
 
+    // ----- a rebuild keeps what you added to the slides
+    const deckIs = () => page.evaluate(() => ({ notice: document.querySelector("#notice").textContent, slides: window.__ppt.slides.map((s) => ({ id: s.id, uid: s.tags.M2P_SCENE_UID, xml: s.xml, notes: s.notes || "" })) }));
+    const rebuild = async (n = 0) => { // the Re-render button of one animation
+      await page.evaluate(async (i) => { App.notice(""); await App.rerender([(await PPT.scenes())[i]]); }, n);
+      return deckIs();
+    };
+    const textBox = (id, text) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="TextBox ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="300000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    await page.evaluate((sp) => { const p = window.__ppt, id = p.slides[1].id; p.addShape(id, sp); p.setNotes(id, "Ask the class"); }, textBox(5000, "My remark"));
+    const kept = await rebuild();
+    ok("a rebuild keeps your shapes and notes", kept.slides[1].xml.includes("My remark") && kept.slides[1].notes.includes("Ask the class") &&
+       kept.slides.filter((s) => s.xml.includes("My remark")).length === 1, `${kept.slides.length} slides`);
+    ok("and says so", /Kept what you added: 1 shape, 1 page of notes/.test(kept.notice), kept.notice);
+
+    // your own slide between the animation's stays where it is
+    await page.evaluate(() => { const p = window.__ppt; p.copy([p.slides[0].id], 2); p.slides[2].tags = {}; });
+    const inserted = await page.evaluate(() => window.__ppt.slides[2].id);
+    // (the panel looks at the deck all the time: it must not take half-placed slides for a copy)
+    await page.evaluate(() => { window.__look = (async () => { while (window.__look !== false) { await PPT.scenes(); await new Promise((r) => setTimeout(r)); } })(); });
+    const between = await rebuild();
+    await page.evaluate(async () => { const l = window.__look; window.__look = false; await l; });
+    ok("and the animation stays one, however often the panel looks", new Set(between.slides.filter((s) => s.id !== inserted).map((s) => s.uid)).size === 1);
+    ok("a slide of yours in the middle stays there", between.slides[2].id === inserted && between.slides.length === kept.slides.length + 1, between.slides.map((s) => s.id).join(" "));
+    await page.evaluate((id) => { window.__ppt.slides = window.__ppt.slides.filter((s) => s.id !== id); }, inserted);
+
+    // a copy of the animation elsewhere is an animation of its own
+    const size = kept.slides.length;
+    await page.evaluate(() => { const p = window.__ppt; p.copy(p.slides.map((s) => s.id), p.slides.length); });
+    const copyIds = (await deckIs()).slides.slice(size).map((s) => s.id);
+    const twice = await rebuild(0);
+    ok("rebuilding one copy leaves the other alone", twice.slides.length === 2 * size && copyIds.every((id, i) => twice.slides[size + i].id === id) &&
+       new Set(twice.slides.map((s) => s.uid)).size === 2, `${twice.slides.length} slides`);
+    await page.evaluate((n) => { window.__ppt.slides.splice(n); }, size);
+
+    // what can't be kept is asked about first
+    const asked = async (answer, ready) => { // answer: the label of the button to press
+      await page.evaluate(() => { window.__holdAsk = true; window.__run = (async () => { await App.rerender([(await PPT.scenes())[0]]); })(); });
+      await page.waitForFunction(() => !document.querySelector("#ask").classList.contains("hidden"), { timeout: 60000 });
+      const text = await page.$eval("#ask", (a) => a.textContent), untouched = await deckIs();
+      if (ready) await shot(ready);
+      await page.evaluate(async (label) => { [...document.querySelectorAll("#ask button")].find((b) => b.textContent === label).click(); await window.__run; window.__holdAsk = false; }, answer);
+      return { text, untouched, after: await deckIs() };
+    };
+    await page.evaluate(() => { const s = window.__ppt.slides[1]; s.xml = s.xml.replace(/(name="(?:!!)?m[^]*?<a:off x=")(\d+)/, (_, a, x) => a + (Number(x) + 90000)); });
+    const moved = await page.evaluate(() => window.__ppt.slides[1].xml);
+    const no = await asked("Cancel", "04c_lost");
+    ok("a drawn shape you moved is asked about, before anything is replaced", /changes to the drawn shapes \(slide 2\)/.test(no.text) && no.untouched.slides[1].xml === moved, no.text);
+    ok("Cancel leaves the slides as they are", no.after.slides[1].xml === moved && no.after.slides.length === size && /Left as they were: 1/.test(no.after.notice), no.after.notice);
+    const both = await asked("Keep both versions");
+    ok("Keep both versions adds the new slides after the old", both.after.slides.length === 2 * size && both.after.slides[1].xml === moved, `${both.after.slides.length} slides`);
+    await page.evaluate((n) => { window.__ppt.slides.splice(n); }, size);
+    const yesReplace = await asked("Replace");
+    ok("Replace keeps the rest", yesReplace.after.slides[1].xml !== moved && yesReplace.after.slides[1].xml.includes("My remark") && yesReplace.after.slides.length === size);
+    await page.evaluate(() => { window.__ppt.noFile = "no access"; });
+    const unread = await asked("Cancel");
+    ok("a presentation that can't be read is asked about too", /could not be read \(.*no access/.test(unread.text) && unread.after.slides[1].xml.includes("My remark"), unread.text);
+    await page.evaluate(() => { window.__ppt.noFile = null; });
+
     // ----- a second animation from a ribbon menu item, inserted after the selection
     await page.evaluate((id) => { window.__ppt.selected = [id]; }, deck2[0].id);
     await page.evaluate(() => window.__actions.p_unit_circle({ completed() {} }));
@@ -463,7 +520,7 @@ async function main() {
     ok("re-rendering code that came with a presentation asks first", /Run code from this presentation/.test(question) && /your permissions/.test(question), question.slice(0, 160));
     await page.evaluate(() => [...document.querySelectorAll("#ask-buttons button")].find((b) => b.textContent === "Cancel").click());
     await pending;
-    ok("declining runs nothing", posted.filter((x) => x.kind === "code").length === 0 && /Not run: 1/.test(await page.$eval("#notice", (e) => e.textContent)));
+    ok("declining runs nothing", posted.filter((x) => x.kind === "code").length === 0 && /Left as they were: 1/.test(await page.$eval("#notice", (e) => e.textContent)));
     // opening its slide in Live code never runs it on its own, not even to find each slide's lines
     await page.evaluate((uid) => window.__ppt.slides.forEach((s) => { if (s.tags.M2P_SCENE_UID === uid) delete s.tags.M2P_LINE; }), fScene.uid);
     await page.click('#tabs [data-view="slide"]');

@@ -6,6 +6,7 @@ made, and the local helper. For working on manim2pptx itself, see [development.m
 - [Writing your own presets](#writing-your-own-presets)
 - [Command-line compiler](#command-line-compiler)
 - [How it works](#how-it-works)
+- [What a rebuild keeps](#what-a-rebuild-keeps)
 - [Code that travels with its slides](#code-that-travels-with-its-slides)
 - [VS Code link](#vs-code-link)
 - [The helper](#the-helper)
@@ -55,7 +56,7 @@ Basic, Advanced, Style or Timing; `optional=True` lets `numbers` and `expr` fiel
 `axes(...)` for themed axes, `tex(...)` and `text(...)` for labels, `readout(label, tracker)` for a
 live number, `fn(name)` for an `expr` field.
 
-Every preset also gets the shared settings *Slide title* (a native, editable title), *Speed*, *Look*
+Every preset also gets the shared settings *Slide title* (a real PowerPoint title), *Speed*, *Look*
 and *Clicks*. Your presets appear in the gallery at once, and in the ribbon's menus after `m2p manifest`
 and a PowerPoint restart; they use their subject's icon there.
 
@@ -99,8 +100,32 @@ python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitud
    | `M2P_DEPS_GZ_B64` | Helper modules the code imports (`{name: source}`, compressed) |
    | `M2P_FILES_GZ_B64` | Data files it read from its folders (`{relative path: base64}`, compressed) |
    | `M2P_THEME`, `M2P_OPTIONS`, `M2P_ENGINE` | Look, compile options, helper version |
+   | `M2P_IDS`, `M2P_DRAWN`, `M2P_EFFECTS` | The ids of the drawn shapes, and marks of how they looked and moved |
+   | `M2P_NOTES`, `M2P_TRANSITION`, `M2P_BG` | Marks of the notes, transition and background written, to tell yours from them |
 
 The output passes the ECMA-376 schema check (`tools/validate.py`).
+
+## What a rebuild keeps
+
+An update draws the animation's slides again and puts them in place of the old ones. Before that, the panel
+sends the open presentation to the helper on your computer, which copies what you added to the new slides
+(`m2p_helper/keep.py`). If the presentation can't be read, or something can't be kept, the panel says so and
+asks before it deletes anything: replace, keep both versions, or cancel.
+
+| Kept | Asked about first |
+| --- | --- |
+| Shapes, text, pictures, tables, charts, groups, media and links you added, with their animations and layer | Drawn shapes you moved, resized, recoloured or deleted, or whose effects you changed |
+| Titles you reworded, reformatted or moved (a title changed in the form wins) | Comments |
+| Notes you wrote, or cleared | Links to slides outside the animation |
+| A background or transition you set, hidden slides, other add-ins' data | |
+| Slides of your own between the animation's | |
+
+Changes to drawn shapes can't be noticed on slides made before 1.1, or once the slide size has changed.
+
+Each thing goes to the slide of the same step: the same line of code, then the same point within its animation.
+If the animation now has fewer slides, it goes to the nearest one; if it has more, something you put on every
+slide (a logo, say) is on the new ones too. A copy of an animation is an animation of its own: rebuilding one
+leaves the other alone.
 
 ## Code that travels with its slides
 
@@ -162,6 +187,7 @@ is read with entities off. The Code view runs your own Python on your machine, l
 | `POST /jobs` | Start a render: preset or code, values, theme, options |
 | `GET /jobs/{id}`, `DELETE /jobs/{id}` | Progress and result, or cancel |
 | `GET /jobs/{id}/pptx` | The finished .pptx |
+| `POST /jobs/{id}/keep?slides=&uid=` | The same with what you added to the old slides; the body is the presentation (.pptx) |
 | `POST /validate` | Check values without rendering |
 | `POST /trust` | Has this code been allowed to run here? (`POST /jobs` with `"trust": true` allows it) |
 | `POST /theme` | Read theme and slide size from a .pptx |

@@ -21,14 +21,15 @@ const PPT = (() => {
   const inPowerPoint = () => host === (typeof Office !== "undefined" && Office.HostType ? Office.HostType.PowerPoint : "PowerPoint");
   const supported = () => api15;
 
-  /** The open presentation as base64 (.pptx), read in 4 MB slices. */
-  function fileBase64() {
+  const fileBase64 = async () => bytesToB64(await fileBytes());
+  /** The open presentation as it is now, unsaved changes included (.pptx bytes), read in 4 MB slices. */
+  function fileBytes() {
     return new Promise((resolve, reject) => {
       Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, (res) => {
         if (res.status !== Office.AsyncResultStatus.Succeeded) return reject(new Error(res.error.message));
         const file = res.value, n = file.sliceCount, parts = new Array(n);
         let got = 0;
-        const done = (err) => { file.closeAsync(); err ? reject(err) : resolve(bytesToB64(concat(parts))); };
+        const done = (err) => { file.closeAsync(); err ? reject(err) : resolve(concat(parts)); };
         for (let i = 0; i < n; i++) {
           file.getSliceAsync(i, (s) => {
             if (s.status !== Office.AsyncResultStatus.Succeeded) return done(new Error(s.error.message));
@@ -80,8 +81,38 @@ const PPT = (() => {
                  "M2P_VALUES", "M2P_PARAMS", "M2P_THEME", "M2P_OPTIONS", "M2P_SCENE", "M2P_ENGINE", "M2P_VERSION"];
   const HEAVY = ["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"];
 
-  /** Every manim2pptx animation in the deck: slides grouped by M2P_SCENE_UID, in deck order. */
-  async function scenes() {
+  /** One at a time: a check of the deck must never see (or tag) a replacement that is only half done. */
+  let last = Promise.resolve();
+  const inTurn = (fn) => (...args) => { const r = last.then(() => fn(...args)); last = r.catch(() => {}); return r; };
+
+  /** Sort slides into animations: tagged = [{uid, index: M2P_INDEX, at: place in the deck}] in deck order. An
+   *  animation copied elsewhere in the deck has the same uid, so its first slide coming round again starts a
+   *  new one; a lone copy of one slide is yours, and belongs to none. */
+  function group(tagged) {
+    const groups = [], current = new Map();
+    for (const t of tagged) {
+      let g = current.get(t.uid);
+      if (!g || (t.index === 0 && g.slides.length > 1 && g.seen.has(0))) {
+        g = { uid: t.uid, copy: !!g, slides: [], seen: new Set() };
+        current.set(t.uid, g);
+        groups.push(g);
+      }
+      if (g.seen.has(t.index)) continue;
+      g.seen.add(t.index);
+      g.slides.push(t.at);
+    }
+    return groups;
+  }
+  /** The uid of a copied animation: always the same for the same copy, so two readers agree. */
+  function copyUid(uid, slideId) {
+    let h = 0x811c9dc5;
+    for (const c of `${uid}/${slideId}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+    return h.toString(16).padStart(8, "0") + uid.slice(0, 4);
+  }
+
+  /** Every manim2pptx animation in the deck, in deck order. A copied animation gets its own uid here, so that
+   *  rebuilding one leaves the other alone. */
+  const scenes = inTurn(async () => {
     return PowerPoint.run(async (ctx) => {
       const slides = ctx.presentation.slides;
       slides.load("items/id");
@@ -96,22 +127,26 @@ const PPT = (() => {
         return m;
       });
       await ctx.sync();
-      const byUid = new Map();
-      slides.items.forEach((s, index) => {
-        const w = wanted[index];
-        if (!w) return;
-        const tags = {};
-        Object.entries(w).forEach(([k, item]) => { if (!item.isNullObject) tags[k] = item.value; });
-        const uid = tags.M2P_SCENE_UID;
-        if (!byUid.has(uid)) byUid.set(uid, { uid, slides: [], meta: null, metaId: null });
-        const sc = byUid.get(uid);
-        // line of the code behind it; play: which play() made it (to find the line for slides made before lines)
-        sc.slides.push({ id: s.id, index, line: Number(tags.M2P_LINE) || 0, play: tags.M2P_PLAY === undefined ? -1 : Number(tags.M2P_PLAY) });
-        if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = s.id; }
+      const read = wanted.map((w) => w && Object.fromEntries(Object.entries(w).filter(([, t]) => !t.isNullObject).map(([k, t]) => [k, t.value])));
+      const tagged = read.flatMap((t, at) => (t ? [{ uid: t.M2P_SCENE_UID, index: Number(t.M2P_INDEX) || 0, at }] : []));
+      const found = group(tagged).map((g) => {
+        const sc = { uid: g.uid, slides: [], meta: null, metaId: null };
+        if (g.copy) {
+          sc.uid = copyUid(g.uid, slides.items[g.slides[0]].id);
+          g.slides.forEach((at) => slides.items[at].tags.add("M2P_SCENE_UID", sc.uid));
+        }
+        for (const index of g.slides) {
+          const tags = read[index], id = slides.items[index].id;
+          // line of the code behind it; play: which play() made it (to find the line for slides made before lines)
+          sc.slides.push({ id, index, line: Number(tags.M2P_LINE) || 0, play: tags.M2P_PLAY === undefined ? -1 : Number(tags.M2P_PLAY) });
+          if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = id; }
+        }
+        return sc;
       });
-      return [...byUid.values()].filter((s) => s.meta).map(describe);
+      await ctx.sync();
+      return found.filter((s) => s.meta).map(describe);
     });
-  }
+  });
 
   /** Set tags on slides: entries [{id, key, value}]. */
   async function setTags(entries) {
@@ -167,8 +202,9 @@ const PPT = (() => {
     } catch (e) { return false; }
   }
 
-  /** Insert compiled slides after the selection (or at the end); returns the new slides' ids. */
-  async function insert(pptxB64, afterId) {
+  /** Insert compiled slides after the selection (or at the end); returns the new slides' ids. `only`: ids of
+   *  the slides to take from the file, when not all of them. */
+  async function insert(pptxB64, afterId, only = null) {
     return PowerPoint.run(async (ctx) => {
       const before = ctx.presentation.slides;
       before.load("items/id");
@@ -198,6 +234,7 @@ const PPT = (() => {
       }
       const opts = { formatting: "KeepSourceFormatting" };
       if (target) opts.targetSlideId = target;
+      if (only) opts.sourceSlideIds = only;
       ctx.presentation.insertSlidesFromBase64(pptxB64, opts);
       await ctx.sync();
       const after = ctx.presentation.slides;
@@ -211,31 +248,36 @@ const PPT = (() => {
     });
   }
 
-  /** Swap a scene's slides for new ones: insert after its last slide, then delete the old block.
-   *  `keep` = position within the animation to leave selected (the slide you were on), default the first. */
-  async function replace(scene, pptxB64, keep = 0) {
-    const lastId = scene.slides[scene.slides.length - 1].id;
-    let fresh;
+  /** Swap a scene's slides for new ones: insert them after the old ones, then delete those.
+   *  `keep` = position within the animation to leave selected (the slide you were on), default the first.
+   *  `groups` = [{after: place of an old slide in the animation, slides: ids in the file}] when slides of yours
+   *  sit between the animation's (see keep.py): each group goes to its place, so yours stay where they are. */
+  const replace = inTurn(async (scene, pptxB64, keep = 0, groups = []) => {
+    const fresh = [];
     try {
-      fresh = await insert(pptxB64, lastId);
+      if (!groups.length) fresh.push(...await insert(pptxB64, scene.slides[scene.slides.length - 1].id));
+      for (const g of groups) {
+        const got = await insert(pptxB64, scene.slides[g.after].id, g.slides);
+        fresh.push(...got);
+        if (got.length !== g.slides.length) throw new Error("not all slides arrived");
+      }
     } catch (e) {
+      if (fresh.length) await deleteSlides(fresh).catch(() => {});
       throw new Error(`PowerPoint could not add the new slides (${e.message || e}). The old slides are unchanged; ` +
         "try again, and if it keeps failing save the deck and restart PowerPoint.");
     }
-    await PowerPoint.run(async (ctx) => {
-      scene.slides.forEach((s) => ctx.presentation.slides.getItem(s.id).delete());
-      await ctx.sync();
-    });
+    await deleteScene(scene);
     if (keep > 0 && fresh.length) await selectSlides([fresh[Math.min(keep, fresh.length - 1)]]).catch(() => {});
     return fresh;
-  }
+  });
 
-  async function deleteScene(scene) {
+  async function deleteSlides(ids) {
     await PowerPoint.run(async (ctx) => {
-      scene.slides.forEach((s) => ctx.presentation.slides.getItem(s.id).delete());
+      ids.forEach((id) => ctx.presentation.slides.getItem(id).delete());
       await ctx.sync();
     });
   }
+  const deleteScene = (scene) => deleteSlides(scene.slides.map((s) => s.id));
 
   async function selectSlides(ids) {
     if (!api15) return;
@@ -257,7 +299,7 @@ const PPT = (() => {
    *  cfg: {text, numbers, skipFirst, font, slide: {w, h} in EMU, colour(uid) -> "#RRGGBB"}. A slide's number
    *  goes up on each slide that isn't part of the previous one's animation, so an animation's slides share
    *  one. Boxes are found by name and changed only where they differ. Returns the number of changes. */
-  async function syncFooter(cfg) {
+  const syncFooter = inTurn(async (cfg) => {
     return PowerPoint.run(async (ctx) => {
       const slides = ctx.presentation.slides;
       slides.load("items/id");
@@ -307,7 +349,7 @@ const PPT = (() => {
       await ctx.sync();
       return changed;
     });
-  }
+  });
 
   /** Strip manim2pptx tags (before sending a deck outside the team); animations keep working. */
   async function removeMetadata() {
@@ -326,7 +368,7 @@ const PPT = (() => {
     });
   }
 
-  return { ready, inPowerPoint, supported, fileBase64, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
+  return { ready, inPowerPoint, supported, fileBase64, fileBytes, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
            setTags, selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64,
            slideIds, syncFooter };
 })();
