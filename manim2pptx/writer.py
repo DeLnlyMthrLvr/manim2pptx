@@ -10,7 +10,9 @@ from pptx.opc.package import Part
 from pptx.opc.packuri import PackURI
 from pptx.util import Emu
 
+from . import drawn
 from .drawingml import SLIDE_W, background_xml
+from .overlay import title_layout_xml
 
 NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -172,8 +174,16 @@ class DeckWriter:
         self.prs = Presentation()
         self.prs.slide_width = Emu(slide_w_emu)
         self.prs.slide_height = Emu(slide_h_emu)
-        self.layout = self.prs.slide_layouts[6]  # blank
+        self.layout = self.prs.slide_layouts.get_by_name("Title Only")
         self.bg = background_rgba
+        dark = sum(c * w for c, w in zip(background_rgba[:3], (0.3, 0.59, 0.11), strict=False)) < 0.5
+        self.style_titles("#FFFFFF" if dark else "#000000", "Calibri")
+
+    def style_titles(self, color: str, font: str):
+        """Place and look of the layout's title, the same as the titles written on the slides."""
+        sp = self.layout.placeholders[0]._element
+        for old, new in zip(("p:spPr", "p:txBody"), title_layout_xml(self.prs.slide_width, color, font), strict=True):
+            sp.replace(sp.find(old, NS), _frag(new)[0])
 
     # -- tags (custom metadata readable/writable from Office.js PowerPointApi 1.3)
     def _tags_part(self, tags: dict[str, str]) -> Part:
@@ -220,12 +230,10 @@ class DeckWriter:
         for el in _frag(background_xml(self.bg)):
             csld.insert(0, el)
         sptree = csld.find("p:spTree", NS)
+        for el in drawn.shapes(sptree):  # the layout's empty title: the overlay brings the real one, if any
+            sptree.remove(el)
         for el in _frag(shapes_xml):
             sptree.append(el)
-        if tags:
-            rid = slide.part.relate_to(self._tags_part(tags), RT_TAGS)
-            cdl = etree.fromstring(f'<p:custDataLst {NSDECL}><p:tags r:id="{rid}"/></p:custDataLst>')
-            sptree.addnext(cdl)
         clr = sld.find("p:clrMapOvr", NS)
         tail = clr
         if transition:
@@ -236,6 +244,12 @@ class DeckWriter:
             for el in _frag(timing):
                 tail.addnext(el)
                 tail = el
+        if tags:
+            tags = {**tags, **drawn.tags_for(sld), "M2P_NOTES": drawn.text_mark(notes)}
+            tags["M2P_BG"] = csld.find("p:bg//a:srgbClr", NS).get("val")
+            rid = slide.part.relate_to(self._tags_part(tags), RT_TAGS)
+            cdl = etree.fromstring(f'<p:custDataLst {NSDECL}><p:tags r:id="{rid}"/></p:custDataLst>')
+            sptree.addnext(cdl)
         if hidden:
             sld.set("show", "0")
         if notes:

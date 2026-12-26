@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -40,7 +41,7 @@ def call(method, path, body=None, key=None, headers=None):
     req = urllib.request.Request(
         BASE + path,
         method=method,
-        data=json.dumps(body).encode() if body is not None else None,
+        data=body if body is None or isinstance(body, bytes) else json.dumps(body).encode(),
         headers={"Content-Type": "application/json", **({"X-M2P-Token": key} if key else {}), **(headers or {})},
     )
     try:
@@ -113,6 +114,27 @@ def test_bad_requests_are_refused(helper):
     assert post({"kind": "preset", "preset": "function_plot", "values": "x"}) == 400
     assert call("GET", "/api/health", key=helper, headers={"Origin": "https://evil.example"})[0] == 403
     assert call("GET", "/api/health", key=helper, headers={"Host": "evil.example:8794"})[0] == 421
+
+
+def test_keep_takes_only_this_presentation(helper, monkeypatch):
+    """The slides of the deck go to the helper to carry over what you added (keep.py)."""
+    spec = {"kind": "preset", "preset": "unit_circle", "values": {"title": "T"}}
+    job = wait(helper, json.loads(call("POST", "/api/jobs", spec, key=helper)[1])["id"])
+    assert job["state"] == "done", job
+    deck = base64.b64decode(json.loads(call("GET", f"/api/jobs/{job['id']}/pptx", key=helper)[1])["pptx_b64"])
+    uid = re.search(
+        r'M2P_SCENE_UID" val="(\w+)"', zipfile.ZipFile(io.BytesIO(deck)).read("ppt/tags/tag1.xml").decode()
+    )[1]
+    where = f"/api/jobs/{job['id']}/keep?slides=0,1&uid="
+    assert call("POST", where + uid, deck)[0] == 401
+    status, body, _ = call("POST", where + uid, deck, key=helper)
+    got = json.loads(body)
+    assert status == 200 and got["lost"] == [] and got["kept"]["shapes"] == 0 and got["report"]["slides"] > 0
+    assert call("POST", where + "another", deck, key=helper)[0] == 409  # the slides moved: look again
+    assert call("POST", f"/api/jobs/{'0' * 12}/keep?slides=0&uid={uid}", deck, key=helper)[0] == 404
+    assert call("POST", where + uid, b"not a presentation", key=helper)[0] == 400
+    monkeypatch.setattr(server, "MAX_DECK", 10)
+    assert call("POST", where + uid, b"x" * 11, key=helper)[0] == 400
 
 
 def test_trust_store_persists_and_is_private(tmp_path):

@@ -11,6 +11,7 @@ const API = (() => {
     constructor(msg, extra) { super(msg); Object.assign(this, extra || {}); }
   }
 
+  /** One call to the helper: `body` is sent as JSON, or as it is when it is bytes (a presentation). */
   async function call(method, path, body, { timeout = 30000 } = {}) {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), timeout);
@@ -18,8 +19,8 @@ const API = (() => {
     try {
       res = await fetch(base() + path, {
         method, signal: ctl.signal,
-        headers: { "Content-Type": "application/json", "X-M2P-Token": token },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { "Content-Type": body instanceof Uint8Array ? "application/octet-stream" : "application/json", "X-M2P-Token": token },
+        body: body === undefined || body instanceof Uint8Array ? body : JSON.stringify(body),
       });
     } catch (e) {
       throw new HelperError(e.name === "AbortError" ? "The helper did not answer in time." :
@@ -70,6 +71,9 @@ const API = (() => {
     presets: () => call("GET", "/api/presets"),
     palettes: () => call("GET", "/api/palettes"),
     savePalettes: (custom) => call("POST", "/api/palettes", { custom }),
+    /** A finished job's slides, with what you added to the old ones (slides = their places in the deck, from 0). */
+    keep: (jobId, uid, slides, deck) => call("POST", `/api/jobs/${jobId}/keep?uid=${encodeURIComponent(uid)}&slides=${slides.join(",")}`,
+      deck, { timeout: 60000 + deck.length / 5000 }),
     validate: (preset, values) => call("POST", "/api/validate", { preset, values }),
     theme: (pptx_b64) => call("POST", "/api/theme", { pptx_b64 }, { timeout: 120000 }),
     source: (id) => call("GET", `/api/source/${id}`),

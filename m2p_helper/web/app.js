@@ -673,6 +673,43 @@ const App = {
     await this.compileAndPlace(this.spec({ preview: "none" }), asNew ? null : this.editing, $("#insert-progress"), $("#btn-insert"), this.preset.id);
   },
 
+  /** Put a rebuilt animation (a finished job) in place of its old slides, with everything you added to them.
+   *  Asks before anything of yours would be lost. Returns the text for the notice, or null if you cancelled. */
+  async rebuild(sc, job, keep = 0) {
+    let got = null, problem = null;
+    for (let tries = 0; !got && !problem; tries++) {
+      try {
+        const now = (await PPT.scenes()).find((s) => s.uid === sc.uid); // slides may have moved meanwhile
+        if (!now) throw new Error("its slides are no longer in the presentation");
+        sc = now;
+        got = await API.keep(job.id, sc.uid, sc.slides.map((s) => s.index), await PPT.fileBytes());
+      } catch (e) { if (e.status !== 409 || tries >= 2) problem = e; }
+    }
+    const name = sc.values.title || sc.name;
+    if (problem || got.lost.length) {
+      const where = new Map();
+      (problem ? [] : got.lost).forEach((x) => where.set(x.what, [...(where.get(x.what) || []), x.slide]));
+      const what = [...where].map(([w, on]) => `${w} (slide${on.length > 1 ? "s" : ""} ${on.join(", ")})`);
+      const choice = await ask(`Update "${name}"?`, problem
+        ? [`What you added to its slides could not be read (${problem.message}), so replacing them would delete it.`]
+        : ["The animation is drawn again, and this can't be kept:", el("ul", {}, ...what.map((w) => el("li", { text: w }))), "Everything else you added stays."],
+      [{ label: "Cancel", value: null }, { label: problem ? "Replace, lose additions" : "Replace", value: "replace", kind: "danger" },
+        { label: "Keep both versions", value: "both", kind: "primary" }]);
+      if (!choice) return null;
+      if (choice === "both" || problem) {
+        const { pptx_b64, report } = await API.pptx(job.id);
+        if (choice === "replace") { await PPT.replace(sc, pptx_b64, keep); return `Updated: ${report.slides} slides replace the old ones.`; }
+        await PPT.insert(got ? got.pptx_b64 : pptx_b64, sc.slides[sc.slides.length - 1].id);
+        return `Added ${report.slides} new slides after the old ones. Delete the version you don't need.`;
+      }
+    }
+    await PPT.replace(sc, got.pptx_b64, keep, got.groups);
+    const k = got.kept, n = (count, one, many) => (count ? [`${count} ${count === 1 ? one : many}`] : []);
+    const yours = [...n(k.shapes, "shape", "shapes"), ...n(k.titles, "edited title", "edited titles"), ...n(k.notes, "page of notes", "pages of notes"),
+      ...n(k.other, "slide setting", "slide settings")];
+    return `Updated: ${got.report.slides} slides replace the old ones.` + (yours.length ? ` Kept what you added: ${yours.join(", ")}.` : "");
+  },
+
   async compileAndPlace(spec, replaceScene, bar, button, name) {
     this.busy = true;
     const label = button.textContent;
@@ -685,18 +722,20 @@ const App = {
       const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = stageText(j.stage); },
         { signal: this.insertCtl.signal });
       button.textContent = this.studio ? "Preparing download…" : "Placing slides…";
-      const { pptx_b64, report } = await API.pptx(job.id);
+      const rebuilt = replaceScene && this.inPPT && !this.studio;
+      const { pptx_b64, report } = rebuilt ? {} : await API.pptx(job.id);
       fill.style.width = "100%";
       if (this.studio || !this.inPPT) {
         download(pptx_b64, `${name || "animation"}.pptx`);
         this.notice(`Downloaded ${report.slides} slides (${Math.round(report.bytes / 1024)} KB).`, "ok");
       } else if (replaceScene) {
-        await PPT.replace(replaceScene, pptx_b64);
+        const done = await this.rebuild(replaceScene, job);
+        if (!done) return;
         this.syncFooter();
         this.editing = null;
         $("#btn-insert-new").classList.add("hidden");
         $("#editing").classList.add("hidden");
-        this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
+        this.notice(esc(done), "ok");
       } else {
         const ids = await PPT.insert(pptx_b64);
         this.syncFooter();
@@ -1131,15 +1170,15 @@ const App = {
       const job = await API.run({ ...this.slideSpec({ preview: "none" }), ...allowed },
         (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; btn.textContent = stageText(j.stage); });
       btn.textContent = "Placing slides…";
-      const { pptx_b64, report } = await API.pptx(job.id);
-      await PPT.replace(sc, pptx_b64, this.sv.keep);
+      const done = await this.rebuild(sc, job, this.sv.keep);
+      if (!done) return;
       this.syncFooter();
       fill.style.width = "100%";
       this.sv.original = this.fullSource();
       this.rebase(this.sv.original);
       this.sv.depsSaved = JSON.stringify(this.sv.deps || {});
       Object.assign(this.sv, { uid: null, selKey: null, linkCarry: !!this.sv.link });
-      this.notice(`Updated: ${report.slides} slides replace the old ones.`, "ok");
+      this.notice(esc(done), "ok");
     } catch (e) {
       err.textContent = e.message + (e.detail ? "\n\n" + e.detail : "");
       err.classList.remove("hidden");
@@ -1295,7 +1334,7 @@ const App = {
           el("button", { class: "btn small", text: "Re-render", disabled: !known, onclick: () => this.rerender([sc]) }),
           el("button", { class: "btn small", text: "Select", onclick: () => PPT.selectSlides(sc.slides.map((s) => s.id)) }),
           el("button", { class: "btn small danger", text: "Delete", onclick: async () => {
-            if (await yes("Delete this animation?", `Slides ${sc.first}–${sc.last} are deleted.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); this.syncFooter(); } } }))));
+            if (await yes("Delete this animation?", `Its ${sc.slides.length} slides are deleted, with anything you added to them.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); this.syncFooter(); } } }))));
     });
   },
   async editScene(sc) {
@@ -1313,7 +1352,7 @@ const App = {
   async rerender(list) {
     const bar = $("#deck-progress"), fill = bar.firstElementChild;
     bar.classList.remove("hidden");
-    let done = 0, failed = [], skipped = 0;
+    let done = 0, failed = [], skipped = 0, said = null;
     for (const sc of list) {
       try {
         const st = sc.kind === "preset" ? null : await stored(sc);
@@ -1324,16 +1363,17 @@ const App = {
           : { kind: "code", ...st, trust: true, scene: sc.scene, values: {}, theme: this.sceneTheme(sc),
               options: { pacing: sc.options.pacing || "click", slide_w: (this.slide || {}).w, slide_h: (this.slide || {}).h, preview: "none" } };
         const job = await API.run(spec, (j) => { fill.style.width = `${Math.round(((done + (j.progress || 0)) / list.length) * 100)}%`; });
-        const { pptx_b64 } = await API.pptx(job.id);
-        await PPT.replace(sc, pptx_b64);
+        said = await this.rebuild(sc, job);
+        if (!said) skipped++;
       } catch (e) { failed.push(`${sc.name} (slide ${sc.first}): ${e.message}`); }
       done++;
     }
     this.syncFooter();
     fill.style.width = "100%";
     setTimeout(() => { bar.classList.add("hidden"); fill.style.width = "0"; }, 600);
-    const ran = done - failed.length - skipped, skip = skipped ? ` Not run: ${skipped} you chose not to run.` : "";
-    this.notice(failed.length ? `Re-rendered ${ran} of ${done}.${skip} Failed: ${esc(failed.join("; "))}` : `Re-rendered ${ran} of ${done}.${skip}`, failed.length ? "bad" : "ok");
+    const ran = done - failed.length - skipped, skip = skipped ? ` Left as they were: ${skipped}.` : "";
+    if (list.length === 1 && said) this.notice(esc(said), "ok");
+    else this.notice(failed.length ? `Re-rendered ${ran} of ${done}.${skip} Failed: ${esc(failed.join("; "))}` : `Re-rendered ${ran} of ${done}.${skip}`, failed.length ? "bad" : "ok");
     this.refreshDeck();
   },
   async updateAll() {
