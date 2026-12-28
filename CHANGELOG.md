@@ -6,6 +6,14 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.1.1 (2026-12-28)
+
+- **Fix: animations skipped in recent PowerPoint** ([#19](https://github.com/DeLnlyMthrLvr/manim2pptx/issues/19)).
+  A slide that moves on by itself used to rely on PowerPoint waiting for its animation. Since version 2611
+  (November 2026) PowerPoint no longer waits, so the animation was cut and you saw only its end. Such slides now
+  stay for as long as their animation takes. Animations already in your presentations: **Re-render all**.
+- With `--pacing auto`, a pause after an animation now lasts its full time.
+
 ## 1.1.0 (2026-12-26)
 
 - **A rebuild keeps what you added to an animation's slides.** Updating an animation used to delete its slides

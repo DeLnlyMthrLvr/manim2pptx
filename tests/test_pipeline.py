@@ -59,6 +59,67 @@ def test_compile_validate_metadata(mod, scene, tmp_path):
     assert len({t["M2P_SCENE_UID"] for t in tags}) == 1
     assert "M2P_SOURCE_GZ_B64" in tags[0] and "M2P_PARAMS" in tags[0]
     assert morph_grid_changes(out) == []
+    assert cut_short(out) == []
+
+
+def cut_short(path) -> list[str]:
+    """Slides that move on by themselves before their own effects are over. PowerPoint used to wait for the
+    effects whatever the timer said; version 2611 leaves when the timer runs out (issue #19)."""
+    from pptx import Presentation
+
+    P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    out = []
+
+    def delay(node):
+        cond = node.find(f"{P}stCondLst/{P}cond")
+        return int(cond.get("delay")) if cond is not None and (cond.get("delay") or "").isdigit() else 0
+
+    for i, slide in enumerate(Presentation(str(path)).slides, 1):
+        ends = [
+            delay(effect) + delay(node) + int(node.get("dur"))
+            for effect in slide._element.iter(f"{P}cTn")
+            if effect.get("presetID")
+            for node in effect.iter(f"{P}cTn")
+            if (node.get("dur") or "").isdigit()
+        ]
+        for t in slide._element.iter(f"{P}transition"):
+            if ends and t.get("advTm") is not None and int(t.get("advTm")) < max(ends):
+                out.append(f"slide {i}: moves on after {t.get('advTm')} ms, animated for {max(ends)} ms")
+    return out
+
+
+def test_slides_that_follow_by_themselves_play_in_full(tmp_path):
+    from manim import RIGHT, Circle, FadeIn, Rotate, Scene, Square, ValueTracker, Write, always_redraw, linear
+    from pptx import Presentation
+
+    class Chain(Scene):
+        def construct(self):
+            t = ValueTracker(0)
+            self.add(always_redraw(lambda: Square(1 + t.get_value()).rotate(t.get_value())))
+            self.next_slide()
+            self.play(t.animate.set_value(2), run_time=2, rate_func=linear)
+            self.play(FadeIn(Circle()))
+            self.wait(3)
+            c = Circle(color="#ff0000")
+            self.play(Write(c))
+            self.play(Rotate(c, 1), run_time=2)
+            self.play(c.animate.shift(RIGHT))
+
+    def timers(pacing):
+        out = tmp_path / f"{pacing}.pptx"
+        compile_scene(record_scene(Chain, fps=30), CompileOptions(pacing=pacing), str(out))
+        assert cut_short(out) == []
+        found = []
+        for s in Presentation(str(out)).slides:
+            t = next((e for e in s._element.iter() if str(e.tag).endswith("}transition")), None)
+            found.append(None if t is None or t.get("advTm") is None else int(t.get("advTm")))
+        return found
+
+    assert 2000 <= timers("markers")[1] <= 2200  # the growing square: as long as its animation, and no pause
+    paced = timers("auto")
+    assert 4000 <= paced[2] <= 4200  # the fade takes 1 s, then the 3 s wait
+    assert None not in paced[:-1]
+    assert timers("click")[1] is not None  # markers in the scene: plays without one follow by themselves
 
 
 def morph_grid_changes(path) -> list[str]:
