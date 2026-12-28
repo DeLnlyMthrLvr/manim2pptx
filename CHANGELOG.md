@@ -9,8 +9,8 @@ code runs.
 ## 1.1.1 (2026-12-28)
 
 - **Fix: animations skipped in recent PowerPoint** ([#19](https://github.com/DeLnlyMthrLvr/manim2pptx/issues/19)).
-  A slide that moves on by itself used to rely on PowerPoint waiting for its animation. Since version 2611
-  (November 2026) PowerPoint no longer waits, so the animation was cut and you saw only its end. Such slides now
+  A slide that moves on by itself used to rely on PowerPoint waiting for its animation. Since November
+  2026 (version 2611 on Windows) PowerPoint no longer waits, so the animation was cut and you saw only its end. Such slides now
   stay for as long as their animation takes. Animations already in your presentations: **Re-render all**.
 - With `--pacing auto`, a pause after an animation now lasts its full time.
 

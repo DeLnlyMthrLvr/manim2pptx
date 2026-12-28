@@ -340,18 +340,17 @@ class SlideSpec:
     leave_ms: int = 0  # how long it stays once its animation is over
     timing: str = ""
     play_ms: int = 0  # how long the effects in `timing` take
+    tags: dict = field(default_factory=dict)
+    n_shapes: int = 0
+    n_events: int = 0
 
     @property
     def advance_ms(self) -> int | None:
         """The slide's "After" timer. PowerPoint counts it from the moment the slide appears (after a Morph into
-        it), and since version 2611 no longer waits for the slide's effects: the timer has to cover them."""
+        it), and since November 2026 no longer waits for the slide's effects: the timer has to cover them."""
         if self.leave != "auto":
             return None
         return self.leave_ms + (self.play_ms + TIMER_MARGIN_MS if self.timing else 0)
-
-    tags: dict = field(default_factory=dict)
-    n_shapes: int = 0
-    n_events: int = 0
 
 
 class _Alloc:
