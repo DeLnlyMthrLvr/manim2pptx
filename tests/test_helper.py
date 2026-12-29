@@ -694,7 +694,7 @@ def test_determinant_morphs_point_by_point(tmp_path):
     # so PowerPoint stretched pictures of them (blurry zoom) instead of morphing them into the parallelogram
     import base64
 
-    from test_pipeline import morph_grid_changes
+    from test_pipeline import cut_short, morph_grid_changes
 
     out = _run(
         {
@@ -708,6 +708,7 @@ def test_determinant_morphs_point_by_point(tmp_path):
     deck = tmp_path / "det.pptx"
     deck.write_bytes(base64.b64decode(out["pptx_b64"]))
     assert morph_grid_changes(deck) == []
+    assert cut_short(deck) == []
 
 
 def test_ribbon_failure_clears_once_the_tab_is_current(tmp_path):

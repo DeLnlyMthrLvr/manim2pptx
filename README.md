@@ -130,6 +130,7 @@ m2p uninstall   # undo everything setup did
 | No Manim tab | macOS: **Home > Add-ins > Manim**. Windows: `m2p status`, and `m2p setup` again if not registered. |
 | New buttons don't show after an update | Run `m2p restart` and quit PowerPoint when it asks. Still old: quit PowerPoint, `m2p ribbon`, reopen. |
 | "Cannot reach the helper" | `m2p status`; if it isn't running, `m2p serve` shows why. |
+| An animation is skipped and only its end shows | Slides made before 1.1.1, in a PowerPoint updated since November 2026: **Deck > Re-render all**. |
 | Certificate warning | Run `m2p setup` again. |
 | "The code imports 'talk', which is not installed" | An older deck: `m2p repair deck.pptx --from <folder with talk.py>`. |
 | Changes don't seem to apply after `git pull` | Run `m2p restart`; `m2p status` says which code runs. |

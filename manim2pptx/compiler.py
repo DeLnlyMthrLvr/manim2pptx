@@ -328,17 +328,29 @@ def _sub_path(final_pts: np.ndarray, a0: float, a1: float) -> np.ndarray:
 
 
 # ----------------------------------------------------------------------------- slides
+TIMER_MARGIN_MS = 100  # effects may start a moment after the slide's timer does
+
+
 @dataclass
 class SlideSpec:
     shapes: str
     arrive: str = "cut"  # cut | morph
     arrive_ms: int = 0
     leave: str = "click"  # click | auto
-    leave_ms: int = 0
+    leave_ms: int = 0  # how long it stays once its animation is over
     timing: str = ""
+    play_ms: int = 0  # how long the effects in `timing` take
     tags: dict = field(default_factory=dict)
     n_shapes: int = 0
     n_events: int = 0
+
+    @property
+    def advance_ms(self) -> int | None:
+        """The slide's "After" timer. PowerPoint counts it from the moment the slide appears (after a Morph into
+        it), and since November 2026 no longer waits for the slide's effects: the timer has to cover them."""
+        if self.leave != "auto":
+            return None
+        return self.leave_ms + (self.play_ms + TIMER_MARGIN_MS if self.timing else 0)
 
 
 class _Alloc:
@@ -852,7 +864,8 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
     # a group shown on the last frame is not needed: the closing states take over
     events = [e for e in events if e[2] != "hide_after"]
     timing = flipbook_timing_xml(events, auto_start=True, group_ids=group_ids)
-    return SlideSpec("".join(xml), timing=timing, n_shapes=n_shapes, n_events=len(events))
+    play_ms = max([t_ms[n - 1]] + [e[1] + (e[3]["dur"] if len(e) > 3 else 0) for e in events])
+    return SlideSpec("".join(xml), timing=timing, play_ms=play_ms, n_shapes=n_shapes, n_events=len(events))
 
 
 def _subsample(frames: list[Snapshot], rec_fps: float, fps: float) -> list[Snapshot]:
@@ -1029,8 +1042,7 @@ def compile_scene(
     if own_deck:
         deck = DeckWriter(frame.slide_h, ir.background, frame.slide_w)
     for s in specs:
-        adv_after = s.leave_ms if s.leave == "auto" else None
-        trans = transition_xml(s.arrive, s.arrive_ms, adv_after, adv_click=(s.leave == "click"))
+        trans = transition_xml(s.arrive, s.arrive_ms, s.advance_ms, adv_click=(s.leave == "click"))
         deck.add_slide(
             s.shapes + overlay_xml, transition=trans, timing=s.timing, tags=s.tags, images=ir.images, notes=notes
         )
