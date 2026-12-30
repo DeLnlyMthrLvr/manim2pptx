@@ -13,7 +13,7 @@ code runs.
   So do notes you wrote, titles you reworded, hidden slides, backgrounds and transitions. The panel lists what it
   can't keep and asks first: drawn shapes you moved, changed effects, comments, and the place of a slide of your
   own between an animation's steps.
-- **Undo** in Impress takes a whole update back in one step.
+- **Undo** in Impress takes a whole update back in one step, with its footer and slide numbers.
 - **Footer and slide numbers in Impress**, from the panel's Settings, with one number per animation.
 - **Impress on a Mac:** installing the Manim menu could fail with "couldn't connect to pipe", because
   macOS stops a program that LibreOffice uses for it. On a Mac the menu is now a script, which needs no such program.

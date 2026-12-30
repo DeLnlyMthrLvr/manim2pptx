@@ -65,12 +65,12 @@ def prop(name, value):
     return p
 
 
-FOOTER, NUMBER = "M2P Footer", "M2P Slide Number"
-TITLE = "m2p_title"  # Impress adds a number to it when there are several
+# Impress adds a number to these names on slides that are pasted, copied or brought back by Undo
+FOOTER, NUMBER, TITLE = "M2P Footer", "M2P Slide Number", "m2p_title"
 
 
 def shapes(page):
-    return [s for s in (page.getByIndex(i) for i in range(page.Count)) if s.Name not in (FOOTER, NUMBER)]
+    return [s for s in (page.getByIndex(i) for i in range(page.Count)) if not s.Name.startswith((FOOTER, NUMBER))]
 
 
 def look(s):
@@ -255,6 +255,7 @@ class Slides:
         self.ids = {}  # page -> id
         self.count = 0
         self.checked = set()  # pages looked at by restore()
+        self.footer = None  # its settings, as last drawn
 
     # -- the presentation in front (or the last one that was)
     def attach(self):
@@ -272,7 +273,7 @@ class Slides:
         if not found:
             raise RuntimeError("Open a presentation in Impress first.")
         if found[0] != self.doc:
-            self.doc, self.ids, self.checked = found[0], {}, set()
+            self.doc, self.ids, self.checked, self.footer = found[0], {}, set(), None
 
     def pages(self):
         p = self.doc.DrawPages
@@ -535,9 +536,35 @@ class Slides:
             clicks.appendChild(copy)
 
     def op_footer(self, text, numbers, skip_first, font, colours, plain):
-        """The footer and the slide numbers on every slide, as the PowerPoint side does it (ppt.js, syncFooter): an
-        animation's slides share one number. Returns how many boxes changed."""
-        pages, changed, n, last = self.pages(), 0, 0, None
+        """Keep the footer and slide numbers up to date, as the PowerPoint side does (ppt.js, syncFooter). Returns how
+        many boxes changed. After new settings that is a step to undo; after new slides it belongs to the step that
+        brought them, so that one Undo takes back both."""
+        todo = list(self.footer_changes(text, numbers, skip_first, font, colours, plain))
+        same, self.footer = self.footer == (text, numbers, skip_first), (text, numbers, skip_first)
+        if not todo:  # opening a step would already forget what Redo can bring back
+            return 0
+        undo = self.doc.UndoManager
+        if same and undo.isUndoPossible():
+            undo.enterHiddenUndoContext()
+        else:
+            undo.enterUndoContext("Footer")
+        try:
+            for page, box, name, words, look in todo:
+                if not words:
+                    page.remove(box)
+                    continue
+                if box is None:
+                    box = self.doc.createInstance("com.sun.star.drawing.TextShape")
+                    page.add(box)
+                    box.Name = name
+                self.write_footer(box, words, **look)
+        finally:
+            undo.leaveUndoContext()
+        return len(todo)
+
+    def footer_changes(self, text, numbers, skip_first, font, colours, plain):
+        """(slide, its box or None, name, text or "" to remove the box, look); an animation's slides share a number."""
+        pages, n, last = self.pages(), 0, None
         w, h = pages[0].Width, pages[0].Height
         size = max(9, min(14, round(h / 100 * 72 / 25.4 * 0.022)))
         margin, tall = w * 0.025, size * 2 * 25.4 / 72 * 100
@@ -552,30 +579,32 @@ class Slides:
                 (FOOTER, text if show else "", margin, w * 0.7, "LEFT"),
                 (NUMBER, str(n) if show and numbers else "", w - margin - w * 0.1, w * 0.1, "RIGHT"),
             ):
-                have = [s for s in (page.getByIndex(k) for k in range(page.Count)) if s.Name == name]
+                have = [s for s in (page.getByIndex(k) for k in range(page.Count)) if s.Name.startswith(name)]
                 for s in have[1:] if words else have:
-                    page.remove(s)
-                    changed += 1
-                if not words:
-                    continue
-                if have:
-                    s = have[0]
-                    if (s.getString(), s.CharColor, s.CharFontName) == (words, colour, font or s.CharFontName):
-                        continue
-                else:
-                    s = self.doc.createInstance("com.sun.star.drawing.TextShape")
-                    page.add(s)
-                    s.Name = name
-                s.setString(words)
-                s.TextAutoGrowHeight = s.TextAutoGrowWidth = s.TextWordWrap = False
-                s.TextVerticalAdjust = uno.Enum("com.sun.star.drawing.TextVerticalAdjust", "CENTER")
-                s.ParaAdjust = uno.Enum("com.sun.star.style.ParagraphAdjust", side)
-                s.CharHeight, s.CharColor = size, colour
-                if font:
-                    s.CharFontName = font
-                s.Size, s.Position = Size(round(width), round(tall)), Point(round(x), round(top))
-                changed += 1
-        return changed
+                    yield page, s, name, "", None
+                s = have[0] if have else None
+                if words and not (
+                    s and (s.getString(), s.CharColor, s.CharFontName) == (words, colour, font or s.CharFontName)
+                ):
+                    place = (round(x), round(top), round(width), round(tall))
+                    yield (
+                        page,
+                        s,
+                        name,
+                        words,
+                        {"place": place, "side": side, "size": size, "colour": colour, "font": font},
+                    )
+
+    def write_footer(self, box, words, place, side, size, colour, font):
+        x, y, w, h = place
+        box.setString(words)
+        box.TextAutoGrowHeight = box.TextAutoGrowWidth = box.TextWordWrap = False
+        box.TextVerticalAdjust = uno.Enum("com.sun.star.drawing.TextVerticalAdjust", "CENTER")
+        box.ParaAdjust = uno.Enum("com.sun.star.style.ParagraphAdjust", side)
+        box.CharHeight, box.CharColor = size, colour
+        if font:
+            box.CharFontName = font
+        box.Size, box.Position = Size(w, h), Point(x, y)
 
     def op_insert(self, job, after=None):
         """Put a finished job's slides after a slide (or the selection, but never inside an animation).

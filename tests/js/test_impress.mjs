@@ -187,8 +187,15 @@ print(oxt.install(out, tool) or oxt.installed(tool), oxt.command_url("COMMAND"))
     await title("Shear map");
     await until(() => /Updated/.test(document.querySelector("#notice").textContent) && !App.busy);
     ok("unless you change it in the form too", heads() === Array(5).fill("Shear map").join("|"), heads());
-    for (let i = 0; i < 3 && !heads().startsWith("Shear|"); i++) office("undo"); // the footer's boxes are steps of their own
-    ok("Undo takes an update back in one step", heads() === "Shear|Shear, slowly|Shear|Shear|Shear" && office("state").slides.length === 7, heads());
+    const footed = () => office("state").slides.slice(1, 6).every((x) => x.texts.filter((t) => t === "A. Castoldi").length === 1);
+    const settle = async () => { for (let i = 0; i < 40 && !footed(); i++) await wait(250); await wait(3000); };
+    await settle();
+    office("undo");
+    await settle();
+    ok("Undo takes an update back in one step, with its footer", heads() === "Shear|Shear, slowly|Shear|Shear|Shear" && footed() && office("state").slides.length === 7, heads());
+    office("redo");
+    await settle();
+    ok("and Redo brings it again", heads() === Array(5).fill("Shear map").join("|") && footed(), heads());
     for (let i = 0; i < 5; i++) office("remove", 1);
 
     // a surface: pictures and groups of hundreds of shapes
@@ -216,6 +223,9 @@ print(oxt.install(out, tool) or oxt.installed(tool), oxt.command_url("COMMAND"))
     st = office("state");
     ok("your own scene goes in from code", st.slides.length === 5 && st.slides[2].effects > 3, JSON.stringify(st.slides));
     ok("a duplicated slide knows where it came from", st.slides[3].tags > 5, JSON.stringify(st.slides.map((s) => s.tags)));
+    await wait(4000);
+    const feet = office("state").slides[3].texts.filter((t) => t === "A. Castoldi").length;
+    ok("and has one footer", feet === 1, feet);
 
     // the same code with one more step: what is yours stays with its line
     office("write", 2, "At the square");
