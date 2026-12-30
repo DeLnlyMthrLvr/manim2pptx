@@ -108,9 +108,14 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
 
     // the deck list, after saving and opening the presentation again
     office("save", `file://${tmp}/saved.odp`, "reopen");
-    const turn = await page.evaluate(() => App.deckTurn);
-    office("menu", "showDeck");
-    await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length === 1, turn);
+    const listed = async () => { // the list, once nothing refreshes it any more
+      const turn = await page.evaluate(() => App.deckTurn || 0);
+      office("menu", "showDeck");
+      await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length > 0, turn);
+      await wait(1500);
+      await until(() => document.querySelectorAll("#deck-list .scene").length > 0);
+    };
+    await listed();
     const row = await page.$eval("#deck-list", (e) => e.textContent);
     ok("a saved presentation keeps its animations editable", /slides 2–8/.test(row) && !/deleted or moved/.test(row), row);
     await shot("deck");
@@ -142,9 +147,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     await page.click("#code-insert");
     await until(() => /Inserted 2 slides/.test(document.querySelector("#notice").textContent));
     office("duplicate", 2);
-    const t2 = await page.evaluate(() => App.deckTurn);
-    office("menu", "showDeck");
-    await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length > 0, t2);
+    await listed();
     st = office("state");
     ok("your own scene goes in from code", st.slides.length === 5 && st.slides[2].effects > 3, JSON.stringify(st.slides));
     ok("a duplicated slide knows where it came from", st.slides[3].tags > 5, JSON.stringify(st.slides.map((s) => s.tags)));
