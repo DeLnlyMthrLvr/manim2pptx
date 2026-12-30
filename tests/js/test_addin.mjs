@@ -566,6 +566,18 @@ async function main() {
     const deckHidden = await studio.$eval("#tab-deck", (t) => t.classList.contains("hidden"));
     ok("studio offers a download and hides the Deck tab", sbtn === "Download .pptx" && deckHidden, sbtn);
     if (SHOTS) await studio.screenshot({ path: path.join(SHOTS, "ui_10_studio.png") });
+    await studio.evaluate(() => {
+      const make = URL.createObjectURL;
+      URL.createObjectURL = (blob) => { blob.arrayBuffer().then((b) => { window.__saved.bytes = Array.from(new Uint8Array(b).slice(0, 120)); }); window.__saved = { type: blob.type }; return make.call(URL, blob); };
+      HTMLAnchorElement.prototype.click = function () { window.__saved.name = this.download; };
+    });
+    await studio.click("#btn-odp");
+    await studio.waitForFunction(() => window.__saved && window.__saved.bytes && /Downloaded \d+ slides/.test(document.querySelector("#notice").textContent), { timeout: 90000 });
+    const odp = await studio.evaluate(() => ({ ...window.__saved, text: String.fromCharCode(...window.__saved.bytes) }));
+    ok("studio downloads slides for LibreOffice Impress", odp.name === "linear_map.odp" && /opendocument\.presentation/.test(odp.type) &&
+       odp.text.includes("mimetypeapplication/vnd.oasis.opendocument.presentation"), JSON.stringify([odp.name, odp.type]));
+    ok("and says so", /Downloaded \d+ slides/.test(await studio.$eval("#notice", (e) => e.textContent)) &&
+       (await studio.$eval("#btn-odp", (b) => b.textContent)) === "Download for Impress");
     await studio.click("#btn-play");
     await studio.waitForFunction(() => /Animation/.test(document.querySelector("#preview-info").textContent), { timeout: 90000 });
     const anim = await studio.$eval("#preview-img", (i) => i.src.slice(0, 20));

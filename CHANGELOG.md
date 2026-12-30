@@ -6,6 +6,16 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.2.0 (2026-12-30)
+
+- **Animations for LibreOffice Impress.** `m2p open` has a second button, **Download for Impress**, and
+  `python -m manim2pptx scene.py MyScene -o out.odp` works too. Impress has no Morph, so its slides use
+  Impress's own effects: each object is one shape that follows Manim's path, size, rotation, skew, colour and
+  opacity frame by frame. Every preset and your own scenes work. Objects that change form are drawn frame
+  by frame; where that would be too much for Impress (a 3D surface being drawn or turned), the frames in between are
+  pictures and the animation still starts and ends as shapes. Tested on LibreOffice 24.2.
+- PowerPoint slides are the same as before.
+
 ## 1.1.1 (2026-12-28)
 
 - **Fix: animations skipped in recent PowerPoint** ([#19](https://github.com/DeLnlyMthrLvr/manim2pptx/issues/19)).

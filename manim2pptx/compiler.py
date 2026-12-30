@@ -441,24 +441,9 @@ def _phases(frames: list[Snapshot]):
     return ph, keys, by, cost
 
 
-def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False, res: dict | None = None) -> SlideSpec:
-    """Exact-fidelity animation as native shapes.
-
-    Each object has up to three parts: its opening state (one shape, visible from the start,
-    hidden when it starts changing), its changing frames (inside ONE group per frame shared
-    by all objects changing at that frame), and its closing state (one shape named !!<id>,
-    revealed when it settles, so Morph can pick it up on the next slide). Stroke-only paths
-    being drawn emit just the new piece of curve per frame.
-    """
-    alloc = _Alloc()
-    n = len(frames)
-    ph, keys, by, _cost = _phases(frames)
-    t_ms = [int(round(f.t * 1000)) for f in frames]
-    xml, events, n_shapes = [], [], 0
-    group_ids: set[int] = set()
-    final_by = by[-1]
-
-    # stroke-only single-path objects being drawn (Create & co)
+def find_progressive(by: list[dict], ph: dict) -> dict[str, list[float]]:
+    """Stroke-only objects being drawn (Create & co): how much of the path each frame shows, per object."""
+    n, final_by = len(by), by[-1]
     progressive: dict[str, list[float]] = {}
     for nm, fin in final_by.items():
         b, s = ph[nm]
@@ -485,10 +470,14 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             prog.append(a)
         if prog and all(y >= x - 1e-9 for x, y in zip(prog, prog[1:])) and prog[-1] > 0.999:
             progressive[nm] = prog
+    return progressive
 
-    # Write / DrawBorderThenFill: outline drawn progressively, then the fill ramps in while the
-    # outline thins. Emitted as outline pieces + one full outline (native fade out) + the final
-    # shape (native fade in) instead of whole outlines per frame.
+
+def find_written(by: list[dict], ph: dict, t_ms: list[int], progressive: dict) -> dict[str, dict]:
+    """Write / DrawBorderThenFill: the outline is drawn, then the fill ramps in while the outline thins.
+    Emitted as outline pieces + one full outline (native fade out) + the final shape (native fade in)
+    instead of whole outlines per frame."""
+    n, final_by = len(by), by[-1]
     written: dict[str, dict] = {}
     for nm, fin in final_by.items():
         b, s = ph[nm]
@@ -552,11 +541,14 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
         lin = float(np.abs(ramp - tt).mean())
         sm = float(np.abs(ramp - np.array([_smooth_rf(x) for x in tt])).mean())
         written[nm] = {"prog": prog, "km": km, "out": out_it, "k0": k0, "k1": k1, "smooth": sm < lin}
+    return written
 
-    # objects whose only change is a fade in or out (optionally sliding in a straight line):
-    # one shape + a native PowerPoint Fade effect (and motion path) instead of per-frame copies
+
+def find_fades(by: list[dict], ph: dict, t_ms: list[int], frame: Frame, taken: dict) -> dict[str, dict]:
+    """Objects whose only change is a fade in or out (optionally sliding in a straight line or zooming): one
+    shape + a native effect instead of per-frame copies. ``taken``: objects already handled another way."""
+    n, final_by = len(by), by[-1]
     native: dict[str, dict] = {}
-    _smooth = _smooth_rf
 
     def _alpha(it):
         a = 0.0
@@ -573,49 +565,34 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             round(it.stroke_width, 5),
         )
 
-    import os as _os
-
-    _dbg = _os.environ.get("M2P_DEBUG_NATIVE")
-
-    def _rej(nm, why):
-        if _dbg and nm == _dbg:
-            print("native reject", nm, why)
-
     for nm in set().union(*[set(b) for b in by]):
-        if nm in progressive or nm in written:
-            _rej(nm, "progressive/written")
+        if nm in taken:
             continue
         b, s = ph[nm]
         pres = [k for k in range(n) if nm in by[k]]
         if not pres or pres != list(range(pres[0], pres[-1] + 1)):
-            _rej(nm, "if not pres or pres != list(range(pres[0], pres[-1] + 1)):")
             continue
         its = [by[k][nm] for k in pres]
         if any(_rgb(x) != _rgb(its[0]) or getattr(x, "image_key", "") != getattr(its[0], "image_key", "") for x in its):
-            _rej(nm, "colour/image changes")
             continue
         geos = [item_geometry(x, frame) for x in its]
         # same normalised path; size may change only by a uniform factor (FadeIn(scale=...))
         if any(g[4] != geos[0][4] for g in geos):
-            _rej(nm, "shape changes")
             continue
         ext = np.array([[g[2], g[3]] for g in geos], dtype=float)
         sc = ext / ext[-1 if nm in final_by else 0]
         if np.abs(sc[:, 0] - sc[:, 1]).max() > 0.004 * max(1.0, 2e5 / max(1.0, ext.min())):
-            _rej(nm, "non-uniform scale")
             continue
         scl = sc.mean(axis=1)
         al = np.array([float(getattr(x, "alpha", 1.0)) if getattr(x, "image_key", "") else _alpha(x) for x in its])
         amax = float(al.max())
         if amax <= 1e-4:
-            _rej(nm, "if amax <= 1e-4:")
             continue
         rel = al / amax
         entering = nm in final_by and (pres[0] > 0 or rel[0] < 0.02) and rel[-1] > 0.98
         leaving = nm not in final_by or (rel[-1] < 0.02 and rel[0] > 0.98)
         leaving = leaving and pres[0] == 0 and rel[0] > 0.98
         if entering == leaving:
-            _rej(nm, "if entering == leaving:")
             continue
         # the transition window, exactly: last fully invisible frame -> first frame at full
         # opacity and final position (entering), or the mirror image (leaving)
@@ -633,7 +610,6 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             ]
             k1 = min(settled) if settled else m - 1
             if k1 <= k0 or not np.all(np.diff(rel[k0 : k1 + 1]) >= -1e-3):
-                _rej(nm, "window/monotonic in")
                 continue
         else:
             steady = [
@@ -648,7 +624,6 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             gone = [i for i in range(m) if rel[i] <= 1e-3 and i > k0]
             k1 = min(gone) if gone else m - 1
             if k1 <= k0 or not np.all(np.diff(rel[k0 : k1 + 1]) <= 1e-3):
-                _rej(nm, "window/monotonic out")
                 continue
         # position must move along a straight line inside the window
         d = offs[k1] - offs[k0]
@@ -657,20 +632,17 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             pr = np.clip(((offs[k0 : k1 + 1] - offs[k0]) @ d) / dd, 0, 1)
             dev = np.linalg.norm(offs[k0 : k1 + 1] - (offs[k0] + pr[:, None] * d), axis=1).max()
             if dev > 3000:  # ~0.5 px
-                _rej(nm, "curved motion")
                 continue
         ka, kb = pres[0] + k0, pres[0] + k1
         t0, t1 = t_ms[ka], t_ms[kb]
         if t1 - t0 < 20:
-            _rej(nm, "if t1 - t0 < 20:")
             continue
         # easing: compare the opacity ramp to linear vs Manim's smooth
         tt = (np.array([t_ms[pres[0] + i] for i in range(k0, k1 + 1)]) - t0) / max(1, t1 - t0)
         ramp = rel[k0 : k1 + 1] if entering else 1 - rel[k0 : k1 + 1]
         lin_err = float(np.abs(ramp - tt).mean())
-        sm_err = float(np.abs(ramp - np.array([_smooth(x) for x in tt])).mean())
+        sm_err = float(np.abs(ramp - np.array([_smooth_rf(x) for x in tt])).mean())
         if min(lin_err, sm_err) > 0.08:
-            _rej(nm, "if min(lin_err, sm_err) > 0.08:")
             continue
         ref = its[-1] if entering else its[0]
         path = ""
@@ -679,7 +651,6 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             path = f"M {-sx:.5f} {-sy:.5f} L 0 0 E" if entering else f"M 0 0 L {sx:.5f} {sy:.5f} E"
         s_from = float(scl[k0] / scl[k1]) if entering else float(scl[k1] / scl[k0])
         if not np.all(np.isfinite([s_from])) or s_from <= 0.01:
-            _rej(nm, "degenerate scale")
             continue
         native[nm] = {
             "kind": "fadein" if entering else "fadeout",
@@ -690,6 +661,29 @@ def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False
             "item": ref,
             "scale": 1.0 if abs(s_from - 1) < 2e-3 else s_from,
         }
+    return native
+
+
+def _flipbook_slide(frames: list[Snapshot], frame: Frame, offstage: bool = False, res: dict | None = None) -> SlideSpec:
+    """Exact-fidelity animation as native shapes.
+
+    Each object has up to three parts: its opening state (one shape, visible from the start,
+    hidden when it starts changing), its changing frames (inside ONE group per frame shared
+    by all objects changing at that frame), and its closing state (one shape named !!<id>,
+    revealed when it settles, so Morph can pick it up on the next slide). Stroke-only paths
+    being drawn emit just the new piece of curve per frame.
+    """
+    alloc = _Alloc()
+    n = len(frames)
+    ph, keys, by, _cost = _phases(frames)
+    t_ms = [int(round(f.t * 1000)) for f in frames]
+    xml, events, n_shapes = [], [], 0
+    group_ids: set[int] = set()
+    final_by = by[-1]
+
+    progressive = find_progressive(by, ph)
+    written = find_written(by, ph, t_ms, progressive)
+    native = find_fades(by, ph, t_ms, frame, {**progressive, **written})
 
     # z-order: final frame order, then objects that vanished (behind)
     order, seen = [], set()
@@ -902,6 +896,46 @@ def support_tags(deps: dict, files: dict) -> dict:
     return tags
 
 
+def starts_by(play: Play, ir: SceneIR, opts: CompileOptions) -> str:
+    """What starts an animation: "click", or "auto" when it follows the one before by itself."""
+    if opts.pacing == "markers" or (opts.pacing == "click" and ir.uses_markers):
+        return "click" if play.click_before else "auto"
+    return "click" if opts.pacing == "click" else "auto"
+
+
+def play_tags(play: Play) -> dict[str, str]:
+    """The tags of the slides one animation makes."""
+    tags = {"M2P_PLAY": str(play.index), "M2P_ANIMS": ",".join(play.animations)}
+    if play.line:
+        tags["M2P_LINE"] = str(play.line)  # lets the add-in show the code behind this slide
+    return tags
+
+
+def add_scene_tags(slides: list[dict], ir: SceneIR, opts: CompileOptions, uid: str, extra: dict | None, source: bool):
+    """Complete the slides' tags: which scene they belong to and, on the first slide, all it takes to edit the
+    animation again from the presentation alone."""
+    src_blob = base64.b64encode(gzip.compress((ir.source if source else "").encode("utf-8"))).decode("ascii")
+    digest = hashlib.sha256((ir.source + json.dumps(ir.params, sort_keys=True, default=str)).encode()).hexdigest()[:16]
+    for i, tags in enumerate(slides):
+        own = dict(tags)
+        tags.clear()
+        tags.update({"M2P_SCENE_UID": uid, "M2P_SCENE": ir.scene_name, **own, "M2P_INDEX": str(i)})
+    slides[0].update(
+        {
+            "M2P_SOURCE_GZ_B64": src_blob,
+            **(support_tags(ir.deps, ir.files) if source else {}),
+            "M2P_PARAMS": json.dumps(
+                {k: v for k, v in ir.params.items() if not k.startswith("_")}, sort_keys=True, default=str
+            ),
+            "M2P_OPTIONS": json.dumps(asdict(opts), sort_keys=True),
+            "M2P_HASH": digest,
+            "M2P_VERSION": VERSION,
+            "M2P_SLIDE_COUNT": str(len(slides)),
+            **{k.upper(): str(v) for k, v in (extra or {}).items()},
+        }
+    )
+
+
 def compile_scene(
     ir: SceneIR,
     opts: CompileOptions,
@@ -974,16 +1008,9 @@ def compile_scene(
                 "reasons": reasons,
             }
         )
-        if auto_start and not rep.plays[:-1]:
-            lead = "auto"
-        elif opts.pacing == "markers" or (opts.pacing == "click" and ir.uses_markers):
-            lead = "click" if play.click_before else "auto"
-        else:
-            lead = "click" if opts.pacing == "click" else "auto"
+        lead = "auto" if auto_start and not rep.plays[:-1] else starts_by(play, ir, opts)
         start = play.frames[0]
-        base_tags = {"M2P_PLAY": str(play.index), "M2P_ANIMS": ",".join(play.animations)}
-        if play.line:
-            base_tags["M2P_LINE"] = str(play.line)  # lets the add-in show the code behind this slide
+        base_tags = play_tags(play)
         if strategy == "morph":
             if opts.shims and not _same(current, start):
                 shim = _static_slide(start, frame, morph_names=True, res=grid)
@@ -1013,30 +1040,7 @@ def compile_scene(
             current = play.frames[-1]
         rep.plays[-1]["slides"] = len(specs)
 
-    # ---- metadata (re-editable from the add-in)
-    src_blob = base64.b64encode(gzip.compress((ir.source if embed_source else "").encode("utf-8"))).decode("ascii")
-    digest = hashlib.sha256((ir.source + json.dumps(ir.params, sort_keys=True, default=str)).encode()).hexdigest()[:16]
-    scene_meta = {
-        "M2P_SCENE_UID": uid,
-        "M2P_SCENE": ir.scene_name,
-    }
-    for i, s in enumerate(specs):
-        s.tags = dict(scene_meta, **s.tags, M2P_INDEX=str(i))
-    specs[0].tags.update(
-        {
-            "M2P_SOURCE_GZ_B64": src_blob,
-            **(support_tags(ir.deps, ir.files) if embed_source else {}),
-            "M2P_PARAMS": json.dumps(
-                {k: v for k, v in ir.params.items() if not k.startswith("_")}, sort_keys=True, default=str
-            ),
-            "M2P_OPTIONS": json.dumps(asdict(opts), sort_keys=True),
-            "M2P_HASH": digest,
-            "M2P_VERSION": VERSION,
-            "M2P_SLIDE_COUNT": str(len(specs)),
-        }
-    )
-    if extra_tags:
-        specs[0].tags.update({k.upper(): str(v) for k, v in extra_tags.items()})
+    add_scene_tags([s.tags for s in specs], ir, opts, uid, extra_tags, embed_source)
 
     own_deck = deck is None
     if own_deck:

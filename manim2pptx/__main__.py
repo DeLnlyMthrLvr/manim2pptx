@@ -1,4 +1,6 @@
-"""CLI: python -m manim2pptx scene.py SceneName -o out.pptx [--mode auto|morph|flipbook]"""
+"""CLI: python -m manim2pptx scene.py SceneName -o out.pptx [--mode auto|morph|flipbook]
+
+An output name ending in .odp makes slides for LibreOffice Impress."""
 
 import argparse
 import importlib.util
@@ -44,7 +46,10 @@ def main(argv=None):
     t0 = time.time()
     ir = record_scene(cls, fps=a.fps, params=params)
     t1 = time.time()
-    rep = compile_scene(ir, CompileOptions(mode=a.mode, pacing=a.pacing, densify=a.densify, flip_fps=a.flip_fps), a.out)
+    opts = CompileOptions(mode=a.mode, pacing=a.pacing, densify=a.densify, flip_fps=a.flip_fps)
+    if a.out.lower().endswith(".odp"):
+        from manim2pptx.impress import compile_impress as compile_scene
+    rep = compile_scene(ir, opts, a.out)
     t2 = time.time()
     out = {
         "scene": a.scene,
