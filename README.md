@@ -25,8 +25,8 @@ calculus, linear algebra, statistics, signals, 3D and machine learning. Your own
 
 ## Install
 
-You need **Microsoft 365** PowerPoint (Windows, macOS, or the web on Linux), **Python 3.10 to 3.13**, and
-LaTeX and Cairo:
+You need **Microsoft 365** PowerPoint (Windows, macOS, or the web on Linux) or **LibreOffice** 7.4 or later,
+**Python 3.10 to 3.13**, and LaTeX and Cairo:
 
 | System | Prerequisites |
 | --- | --- |
@@ -48,6 +48,7 @@ VS Code extension. Then restart PowerPoint:
 
 - **Windows:** the **Manim** tab appears.
 - **macOS:** open a presentation and choose **Home > Add-ins > Manim** once.
+- **LibreOffice:** Impress has a **Manim** menu. Close LibreOffice during setup.
 - **Web:** **Home > Add-ins > More Settings > Upload My Add-in**, and pick `~/.manim2pptx/manifest.xml`.
 
 **To update:** `m2p restart`. It gets the latest code and restarts what needs it. If the Manim tab changed
@@ -94,8 +95,10 @@ the slides of one animation share one number.
 
 **Without PowerPoint open.** `m2p open` shows the same interface in a browser and downloads .pptx files.
 
-**LibreOffice Impress.** **Download for Impress** in that browser version saves the animation as an .odp file
-made for Impress: shapes and timed effects too, no video. Copy its slides into your presentation in the slide sorter.
+**In LibreOffice Impress.** `m2p setup` adds a **Manim** menu to Impress too. It opens the same panel in a window
+of its own, and the slides it makes use Impress's own effects: shapes again, no video. A presentation belongs to one app:
+animations made for Impress don't move in PowerPoint, and the other way round. Not there yet in Impress: the
+footer, and carrying your own text boxes over when an animation is rebuilt (the panel asks first).
 
 ![The add-in in a browser (studio mode): a preset's form on the left, a live preview on the right](docs/images/studio.jpg)
 
@@ -132,6 +135,7 @@ m2p uninstall   # undo everything setup did
 | `pip install` fails building `pycairo` | Install Cairo and pkg-config (see Install). |
 | No Manim tab | macOS: **Home > Add-ins > Manim**. Windows: `m2p status`, and `m2p setup` again if not registered. |
 | New buttons don't show after an update | Run `m2p restart` and quit PowerPoint when it asks. Still old: quit PowerPoint, `m2p ribbon`, reopen. |
+| No Manim menu in Impress | Close LibreOffice and run `m2p restart`; `m2p status` says whether it is installed. On Ubuntu and Debian it needs `python3-uno`. |
 | "Cannot reach the helper" | `m2p status`; if it isn't running, `m2p serve` shows why. |
 | An animation is skipped and only its end shows | Slides made before 1.1.1, in a PowerPoint updated since November 2026: **Deck > Re-render all**. |
 | Certificate warning | Run `m2p setup` again. |

@@ -10,6 +10,7 @@ made, and the local helper. For working on manim2pptx itself, see [development.m
 - [Code that travels with its slides](#code-that-travels-with-its-slides)
 - [VS Code link](#vs-code-link)
 - [The helper](#the-helper)
+- [Inside LibreOffice](#inside-libreoffice)
 - [What setup does](#what-setup-does)
 - [Updating, in detail](#updating-in-detail)
 - [Limitations](#limitations)
@@ -201,7 +202,7 @@ is read with entities off. The Code view runs your own Python on your machine, l
 | `GET /presets` | Catalog with schemas |
 | `POST /jobs` | Start a render: preset or code, values, theme, options |
 | `GET /jobs/{id}`, `DELETE /jobs/{id}` | Progress and result, or cancel |
-| `GET /jobs/{id}/pptx` | The finished .pptx |
+| `GET /jobs/{id}/pptx`, `/odp` | The finished slides, for PowerPoint or for Impress |
 | `POST /jobs/{id}/keep?slides=&uid=` | The same with what you added to the old slides; the body is the presentation (.pptx) |
 | `POST /validate` | Check values without rendering |
 | `POST /trust` | Has this code been allowed to run here? (`POST /jobs` with `"trust": true` allows it) |
@@ -212,6 +213,9 @@ is read with entities off. The Code view runs your own Python on your machine, l
 | `GET`, `POST /user-presets` | List or save your presets |
 | `GET`, `POST /palettes` | The built-in palettes and fonts; list or save your own palettes |
 | `POST /cancel-group` | Cancel superseded previews |
+| `POST /ticket`, `POST /key` | A one-time ticket for opening the panel in a browser, and the key in exchange for it |
+| `POST /impress/call`, `GET /impress/events` | For the panel: ask Impress for something; wait for a choice from its menu |
+| `POST /impress/next`, `/impress/done`, `/impress/command` | For the extension: wait for a request, answer it, pass on a choice from the menu |
 
 **Files** in `~/.manim2pptx` (or `$M2P_HOME`, private to you): `token`, `certs/`, `manifest.xml`,
 `trusted.json`, `palettes.json`, `presets/`, `live/`, `lib/`, `cache/`, `setup.json`, `helper.log` (macOS).
@@ -219,6 +223,19 @@ is read with entities off. The Code view runs your own Python on your machine, l
 **Kept in each presentation** (Office document settings): its theme and slide size (`m2p.theme`,
 `m2p.slide`), footer (`m2p.footer`) and the id of its live folder (`m2p.deckId`). An animation's slides
 also carry the full palette it was made with, so it re-renders the same on a computer without that palette.
+
+## Inside LibreOffice
+
+LibreOffice has no Office.js, so its extension (`m2p_helper/impress/manim.py`, Python running inside LibreOffice)
+takes that place. The panel is the same page, in a browser window: without browser controls if Chrome, Edge,
+Chromium or Brave is installed, else in a tab. What it asks for ("insert these slides", "which slide is in view?")
+goes to the helper, which passes it to the extension, which is waiting for requests.
+
+- Slides go in through the clipboard, the only way that brings their effects along. What you had copied is put back.
+- Slides are made at the open presentation's size, and the panel follows when you switch to another presentation.
+- Slides carry their tags as attributes of the page. Impress drops those from a duplicated slide, so there is a
+  copy on the slide's first shape.
+- During a slide show the panel leaves Impress alone.
 
 ## What setup does
 
@@ -232,7 +249,9 @@ also carry the full palette it was made with, so it re-renders the same on a com
    the Office developer registry key on Windows, PowerPoint's `wef` folder on macOS.
 3. **Start at login.** A Startup-folder entry on Windows, a LaunchAgent on macOS, a systemd user
    service on Linux.
-4. **VS Code extension** (optional), see [VS Code link](#vs-code-link).
+4. **Impress menu**, if LibreOffice is installed: builds `manim2pptx.oxt` for this computer and installs it with
+   LibreOffice's own tool, `unopkg`. LibreOffice must be closed for that.
+5. **VS Code extension** (optional), see [VS Code link](#vs-code-link).
 
 `m2p uninstall` undoes all of it.
 
@@ -260,7 +279,9 @@ sideloaded are kept. `m2p ribbon` does it by hand, even when nothing changed.
   PowerPoint for Mac. Windows and PowerPoint on the web have not been tried by hand yet.
 - PowerPoint's Morph eases differently from Manim's `smooth`, so long Morphs can look slightly
   different. Flipbooks match Manim exactly but use more shapes.
-- LibreOffice Impress: tested on version 24.2 (Linux). It needs a moment to load the slide after a heavy step
+- LibreOffice Impress: tested on version 24.2 (Linux); not yet on Windows, on a Mac, or as a Flatpak or Snap. The
+  panel can't bring itself to the front when you choose from the menu while it is open. A rebuild doesn't carry over
+  what you added (it asks first), and there is no footer. It needs a moment to load the slide after a heavy step
   (up to a few seconds for the 3D surfaces), and complicated steps run at 10 to 20 frames a second. A slide's
   shapes all show at once while you edit it.
-- Requires Microsoft 365. Perpetual versions (PowerPoint 2019, 2021) lack the APIs the add-in uses.
+- In PowerPoint, Microsoft 365 is required. Perpetual versions (PowerPoint 2019, 2021) lack the APIs the add-in uses.

@@ -1,5 +1,6 @@
 /* manim2pptx task pane: gallery, generated forms, live preview, insert/update, code, deck, settings.
- * Runs in PowerPoint (with Office.js) and in a plain browser tab as the "studio". */
+ * Runs in PowerPoint (with Office.js), next to LibreOffice Impress in a window of its own, and in a plain
+ * browser tab as the "studio". `PPT` stands for the presentation in either app (ppt.js, impress.js). */
 "use strict";
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -98,9 +99,29 @@ const App = {
     $("#opt-theme").value = store.get("look", this.inPPT ? "deck" : "dark");
     if (this.inPPT) {
       $("#tab-slide").classList.remove("hidden");
-      this.deckTheme = PPT.docSettings.get("m2p.theme");
-      this.slide = PPT.docSettings.get("m2p.slide");
-      $("#set-footer").classList.remove("hidden");
+      const look = () => { this.deckTheme = PPT.docSettings.get("m2p.theme"); this.slide = PPT.docSettings.get("m2p.slide"); };
+      look();
+      const readLook = async () => { // Impress tells its look at once, so there is no need to ask for it
+        if (PPT.app !== "Impress" || this.deckTheme) return;
+        const r = await PPT.theme().catch(() => null);
+        if (!r || this.deckTheme) return;
+        Object.assign(this, { deckTheme: r.theme, slide: r.slide });
+        this.updateThemeHelp();
+        if (this.pal) this.renderPalettes();
+        if (this.preset) this.schedulePreview(0);
+      };
+      readLook();
+      PPT.onSwitched(() => { // next to Impress the panel stays open while you change presentations
+        look();
+        readLook();
+        this.footerSig = null;
+        this.editing = null;
+        $("#editing").classList.add("hidden");
+        this.updateThemeHelp();
+        this.renderPalettes();
+        if (this.view === "deck") this.refreshDeck();
+      });
+      $("#set-footer").classList.toggle("hidden", !PPT.syncFooter);
       if (!PPT.supported()) this.notice("This PowerPoint is too old for the add-in's slide commands (PowerPoint API 1.5). Use Microsoft 365, or the studio in a browser.", "bad");
     } else {
       this.studio = true;
@@ -151,7 +172,7 @@ const App = {
         this.notice("The helper is still running the code from before your last <code>git pull</code>, so new " +
           "features are missing. In a terminal, run <code>m2p restart</code>.", "bad");
       }
-      const rib = h.ribbon || {};
+      const rib = (PPT.app === "PowerPoint" && h.ribbon) || {};
       if (rib.state === "waiting" && !this.warnedRibbon) {
         this.warnedRibbon = true;
         this.notice("The Manim tab has new buttons. Quit PowerPoint completely (Cmd+Q on a Mac) and open it again " +
@@ -184,9 +205,10 @@ const App = {
     } catch (e) {
       st.className = "bad";
       $("#status-text").textContent = "offline";
-      this.notice(e.status === 401 ? "The add-in was opened without its key, or with an old one. Quit PowerPoint completely and " +
-        "open it again (the helper refreshes the Manim tab while it is closed); in a browser, use <code>m2p open</code>." :
-        "The Manim helper is not running. Start it from a terminal with <code>m2p start</code>, then press Retry.", "bad", "offline",
+      this.notice(e.status === 401 ? "The add-in was opened without its key, or with an old one. " + (PPT.app === "Impress" ?
+        "Run <code>m2p restart</code> in a terminal and restart LibreOffice." : "Quit PowerPoint completely and " +
+        "open it again (the helper refreshes the Manim tab while it is closed); in a browser, use <code>m2p open</code>.") :
+        "The Manim helper is not running. Start it from a terminal with <code>m2p restart</code>, then press Retry.", "bad", "offline",
         el("button", { class: "btn small", text: "Retry", onclick: () => this.connect() }));
       setTimeout(() => this.connect(), 5000);
     }
@@ -233,9 +255,7 @@ const App = {
       id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
       await PPT.docSettings.set("m2p.deckId", id);
     }
-    let title = "";
-    try { title = decodeURIComponent((Office.context.document.url || "").split(/[\\/]/).pop().replace(/\.pptx?$/i, "")); } catch (e) { /* unsaved */ }
-    return { deck: id, deck_title: title || "presentation" };
+    return { deck: id, deck_title: PPT.title() || "presentation" };
   },
 
   // ---- footer and slide numbers (stored in the presentation, kept in step with its slides)
@@ -246,7 +266,7 @@ const App = {
   /** Bring every slide's footer up to date; `force` after a settings change, else only when the slides changed
    *  (checked every few seconds, and right after the add-in adds or removes slides). */
   async syncFooter(force = false) {
-    if (!this.inPPT || !PPT.supported() || this.footerBusy) return;
+    if (!this.inPPT || !PPT.supported() || !PPT.syncFooter || this.footerBusy) return;
     const cfg = this.footerConfig();
     let ids;
     try { ids = (await PPT.slideIds()).join(","); } catch (e) { return; }
@@ -256,9 +276,8 @@ const App = {
     this.footerBusy = true;
     try {
       if (!this.slide) { // the slide size, read once from the file
-        const r = await API.theme(await PPT.fileBase64());
-        this.slide = r.slide;
-        await PPT.docSettings.set("m2p.slide", r.slide);
+        this.slide = await PPT.slideSize();
+        await PPT.docSettings.set("m2p.slide", this.slide);
       }
       const muted = {};
       (await PPT.scenes()).forEach((sc) => { if (sc.theme && /^#[0-9a-f]{6}$/i.test(sc.theme.muted || "")) muted[sc.uid] = sc.theme.muted; });
@@ -273,22 +292,14 @@ const App = {
 
   followTheme() {
     const media = matchMedia("(prefers-color-scheme: dark)");
-    const office = () => {
-      try {
-        const t = this.inPPT && Office.context.officeTheme;
-        if (!t) return null;
-        if (typeof t.isDarkTheme === "boolean") return t.isDarkTheme;
-        return t.bodyBackgroundColor ? isDark(t.bodyBackgroundColor) : null;
-      } catch (e) { return null; }
-    };
     const apply = () => {
-      const o = office();
+      const o = this.inPPT ? PPT.isDark() : null;
       document.documentElement.classList.toggle("dark", o === null ? media.matches : o);
     };
     apply();
     media.addEventListener("change", apply);
     if (this.inPPT) {
-      try { Office.context.document.addHandlerAsync(Office.EventType.OfficeThemeChanged, apply, () => {}); } catch (e) { /* not in this PowerPoint */ }
+      PPT.onThemeChanged(apply);
       setInterval(apply, 2000);
     }
   },
@@ -685,7 +696,7 @@ const App = {
         const now = (await PPT.scenes()).find((s) => s.uid === sc.uid); // slides may have moved meanwhile
         if (!now) throw new Error("its slides are no longer in the presentation");
         sc = now;
-        got = await API.keep(job.id, sc.uid, sc.slides.map((s) => s.index), await PPT.fileBytes());
+        got = await PPT.additions(job, sc);
       } catch (e) { if (e.status !== 409 || tries >= 2) problem = e; }
     }
     const name = sc.values.title || sc.name;
@@ -700,13 +711,13 @@ const App = {
         { label: "Keep both versions", value: "both", kind: "primary" }]);
       if (!choice) return null;
       if (choice === "both" || problem) {
-        const { pptx_b64, report } = await API.pptx(job.id);
-        if (choice === "replace") { await PPT.replace(sc, pptx_b64, keep); return `Updated: ${report.slides} slides replace the old ones.`; }
-        await PPT.insert(got ? got.pptx_b64 : pptx_b64, sc.slides[sc.slides.length - 1].id);
+        const { slides, report } = await PPT.fetchSlides(job);
+        if (choice === "replace") { await PPT.replace(sc, slides, keep); return `Updated: ${report.slides} slides replace the old ones.`; }
+        await PPT.insert(got ? got.slides : slides, sc.slides[sc.slides.length - 1].id);
         return `Added ${report.slides} new slides after the old ones. Delete the version you don't need.`;
       }
     }
-    await PPT.replace(sc, got.pptx_b64, keep, got.groups);
+    await PPT.replace(sc, got.slides, keep, got.groups);
     const k = got.kept, n = (count, one, many) => (count ? [`${count} ${count === 1 ? one : many}`] : []);
     const yours = [...n(k.shapes, "shape", "shapes"), ...n(k.titles, "edited title", "edited titles"), ...n(k.notes, "page of notes", "pages of notes"),
       ...n(k.other, "slide setting", "slide settings")];
@@ -725,10 +736,10 @@ const App = {
       const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = stageText(j.stage); },
         { signal: this.insertCtl.signal });
       button.textContent = this.studio ? "Preparing download…" : "Placing slides…";
-      const rebuilt = replaceScene && this.inPPT && !this.studio, impress = spec.options.app === "impress";
-      const { pptx_b64, odp_b64, report } = rebuilt ? {} : await (impress ? API.odp : API.pptx)(job.id);
       fill.style.width = "100%";
       if (this.studio || !this.inPPT) {
+        const impress = spec.options.app === "impress";
+        const { pptx_b64, odp_b64, report } = await (impress ? API.odp : API.pptx)(job.id);
         download(pptx_b64 || odp_b64, `${name || "animation"}.${impress ? "odp" : "pptx"}`);
         this.notice(`Downloaded ${report.slides} slides (${Math.round(report.bytes / 1024)} KB).`, "ok");
       } else if (replaceScene) {
@@ -740,7 +751,8 @@ const App = {
         $("#editing").classList.add("hidden");
         this.notice(esc(done), "ok");
       } else {
-        const ids = await PPT.insert(pptx_b64);
+        const { slides, report } = await PPT.fetchSlides(job);
+        const ids = await PPT.insert(slides);
         this.syncFooter();
         this.notice(`Inserted ${report.slides} slides (${Math.round(report.bytes / 1024)} KB). Press F5 or Shift+F5 to watch.`, "ok");
         return ids;
@@ -1315,30 +1327,33 @@ const App = {
   },
   async refreshDeck() {
     if (!this.inPPT) return;
-    const list = $("#deck-list");
+    const list = $("#deck-list"), turn = this.deckTurn = (this.deckTurn || 0) + 1;
     list.innerHTML = "<p class='hint'>Reading slides…</p>";
-    try {
-      this.scenes = await PPT.scenes();
-    } catch (e) { list.innerHTML = ""; this.notice("Could not read the slides: " + esc(e.message), "bad"); return; }
+    let scenes, failed;
+    try { scenes = await PPT.scenes(); } catch (e) { failed = e; }
+    if (turn !== this.deckTurn) return; // a later refresh is under way
+    if (failed) { list.innerHTML = ""; this.notice("Could not read the slides: " + esc(failed.message), "bad"); return; }
+    this.scenes = scenes;
     list.innerHTML = "";
     $("#deck-sub").textContent = this.scenes.length ? `${this.scenes.length} animations, in slide order.` : "No Manim animations in this presentation yet.";
+    const stale = (e) => { this.notice(`The slides have changed since this list was made (${esc(e.message)}). It is up to date now.`, "bad"); this.refreshDeck(); };
     const deckKey = JSON.stringify(this.deckTheme || { name: "deck" });
     this.scenes.forEach((sc) => {
-      const stale = (sc.theme || {}).name === "deck" && this.deckTheme && JSON.stringify(sc.theme) !== deckKey;
+      const oldLook = (sc.theme || {}).name === "deck" && this.deckTheme && JSON.stringify(sc.theme) !== deckKey;
       const known = sc.kind !== "preset" || this.byId[sc.preset];
       list.append(el("div", { class: "scene" },
         el("div", { class: "top" }, el("span", { class: "nm", text: sc.values.title || sc.name }),
           el("span", { class: "where", text: sc.first === sc.last ? `slide ${sc.first}` : `slides ${sc.first}–${sc.last}` })),
         el("div", { class: "tags", text: sc.kind === "preset" ? `${(this.byId[sc.preset] || {}).name || sc.preset}` : `Code: ${sc.scene}` }),
         !sc.complete ? el("div", { class: "warn", text: "Some of its slides were deleted or moved; Update rebuilds it whole." }) : null,
-        stale ? el("div", { class: "warn", text: "Drawn with a different theme than the presentation's current one." }) : null,
+        oldLook ? el("div", { class: "warn", text: "Drawn with a different theme than the presentation's current one." }) : null,
         !known ? el("div", { class: "warn", text: `Preset '${sc.preset}' is not installed here.` }) : null,
         el("div", { class: "row" },
           el("button", { class: "btn small", text: "Edit", disabled: !known, onclick: () => this.editScene(sc) }),
           el("button", { class: "btn small", text: "Re-render", disabled: !known, onclick: () => this.rerender([sc]) }),
-          el("button", { class: "btn small", text: "Select", onclick: () => PPT.selectSlides(sc.slides.map((s) => s.id)) }),
+          el("button", { class: "btn small", text: "Select", onclick: () => PPT.selectSlides(sc.slides.map((s) => s.id)).catch(stale) }),
           el("button", { class: "btn small danger", text: "Delete", onclick: async () => {
-            if (await yes("Delete this animation?", `Its ${sc.slides.length} slides are deleted, with anything you added to them.`, "Delete", "danger")) { await PPT.deleteScene(sc); this.refreshDeck(); this.syncFooter(); } } }))));
+            if (await yes("Delete this animation?", `Its ${sc.slides.length} slides are deleted, with anything you added to them.`, "Delete", "danger")) { await PPT.deleteScene(sc).catch(stale); this.refreshDeck(); this.syncFooter(); } } }))));
     });
   },
   async editScene(sc) {
@@ -1434,8 +1449,7 @@ const App = {
     if (!this.inPPT) return;
     this.notice("Reading the presentation's theme…");
     try {
-      const b64 = await PPT.fileBase64();
-      await this.applyTheme(await API.theme(b64));
+      await this.applyTheme(await PPT.theme());
     } catch (e) { this.notice("Could not read the theme: " + esc(e.message), "bad"); }
   },
   async applyTheme(r) {
@@ -1454,15 +1468,11 @@ const App = {
 
   // ------------------------------------------------------------------ ribbon commands (shared runtime)
   registerCommands() {
-    if (typeof Office === "undefined" || !Office.actions || !Office.actions.associate) return;
-    const wrap = (fn) => async (event) => {
-      try { if (Office.addin && Office.addin.showAsTaskpane) await Office.addin.showAsTaskpane(); await fn(); }
-      catch (e) { this.notice(esc(e.message), "bad"); }
-      finally { if (event && event.completed) event.completed(); }
-    };
+    if (!this.inPPT) return;
+    const does = {};
     let cmds = { presets: [], categories: [] };
     try { cmds = JSON.parse($("#m2p-commands").textContent); } catch (e) { /* served without the list: no menu commands */ }
-    const assoc = (name, fn) => { try { Office.actions.associate(name, wrap(fn)); } catch (e) { /* duplicate */ } };
+    const assoc = (name, fn) => { does[name] = fn; };
     assoc("showGallery", () => { this.cat = "All"; this.renderChips && this.catalog && this.renderChips(); this.show("gallery"); });
     assoc("showCode", () => this.show("code"));
     assoc("showSlide", () => this.show("slide"));
@@ -1474,6 +1484,9 @@ const App = {
     assoc("rerenderSelected", async () => { const sc = await PPT.selectedScene(); if (!sc) throw new Error("Select a slide of a Manim animation first."); this.show("deck"); return this.rerender([sc]); });
     (cmds.categories || []).forEach((c, i) => assoc(`cat${i}`, () => { this.cat = c; if (this.catalog) { this.renderChips(); this.renderGallery(); } this.show("gallery"); }));
     (cmds.presets || []).forEach((id) => assoc(`p_${id}`, async () => { await this.waitCatalog(); this.openPreset(id); }));
+    PPT.onCommands(async (name) => {
+      try { if (does[name]) await does[name](); } catch (e) { this.notice(esc(e.message), "bad"); }
+    }, Object.keys(does));
   },
   async waitCatalog() { for (let i = 0; i < 100 && !this.catalog; i++) await new Promise((r) => setTimeout(r, 100)); },
   async editSelected() {
@@ -1565,7 +1578,7 @@ function reindent(text, n) {
 }
 
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
-function isDark(hex) {
+function isDarkColor(hex) {
   if (!hex) return false;
   const h = hex.replace("#", ""); const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 110;

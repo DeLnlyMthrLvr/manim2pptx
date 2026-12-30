@@ -93,29 +93,34 @@ def read_theme(pptx: bytes) -> dict:
             sc = src.find("a:schemeClr", NS)
             bg = resolve(sc.get("val")) if sc is not None else _hex(src)
     bg = bg or resolve("bg1") or "FFFFFF"
-    text = resolve("tx1") or ("000000" if _lum(bg) > 0.5 else "FFFFFF")
-    if not _contrast_ok(text, bg):
-        text = "1F2328" if _lum(bg) > 0.5 else "ECEFF4"
-    accents = []
-    for i in range(1, 7):
-        a = scheme[f"accent{i}"]
-        if not _contrast_ok(a, bg):  # an accent too close to the background is unreadable as a line
-            a = _mix(a, text, 0.45)
-        accents.append("#" + a)
     font = (minor.get("typeface") if minor is not None else "") or "Calibri"
     title_font = (major.get("typeface") if major is not None else "") or font
     if font.startswith("+"):
         font = "Calibri"
     if title_font.startswith("+"):
         title_font = font
-    theme = {
+    theme = make_theme(bg, resolve("tx1"), [scheme[f"accent{i}"] for i in range(1, 7)], font, title_font)
+    return {"theme": theme, "slide": slide}
+
+
+ACCENTS = ("18A303", "0369A3", "A33E03", "8E03A3", "C99C00", "C9211E")  # LibreOffice's, when a deck has none
+
+
+def make_theme(background: str, text: str | None, accents: list[str], font: str, title_font: str) -> dict:
+    """A look for animations from a presentation's colours (RRGGBB) and fonts, readable on its background."""
+    bg = background
+    text = text or ("000000" if _lum(bg) > 0.5 else "FFFFFF")
+    if not _contrast_ok(text, bg):
+        text = "1F2328" if _lum(bg) > 0.5 else "ECEFF4"
+    # an accent too close to the background is unreadable as a line
+    lines = [a if _contrast_ok(a, bg) else _mix(a, text, 0.45) for a in (accents or ACCENTS)]
+    return {
         "name": "deck",
         "background": "#" + bg,
         "text": "#" + text,
         "muted": "#" + _mix(text, bg, 0.45),
         "grid": "#" + _mix(text, bg, 0.85),
-        "accents": accents,
+        "accents": ["#" + a for a in lines],
         "font": font,
         "title_font": title_font,
     }
-    return {"theme": theme, "slide": slide}

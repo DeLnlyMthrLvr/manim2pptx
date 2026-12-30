@@ -14,7 +14,8 @@ The design keeps that in your hands:
   every request. Every API call needs a per-installation key, which reaches the add-in in its page address
   from the manifest, a file only you can read; the helper never puts it in a page, since any program or
   user on the computer can connect to it. The helper's folder, key, certificates and manifest are private
-  to your account (macOS, Linux).
+  to your account (macOS, Linux). The LibreOffice extension holds the key the same way, inside LibreOffice's
+  own private folder. When the panel opens in a browser, its address carries a ticket that works once, not the key.
 - **Code from a presentation runs only when you say so.** A code animation stores its Python in the slides,
   so a deck someone sends you carries code. The helper refuses to run code it hasn't been allowed to run;
   the add-in asks you first ("Run code from this presentation?"), and remembers what you allowed by its

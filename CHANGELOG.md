@@ -6,6 +6,22 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.3.0 (2026-12-30)
+
+- **Manim inside LibreOffice Impress.** `m2p setup` adds a **Manim** menu to Impress when LibreOffice is
+  installed; if you already use manim2pptx, `m2p restart` offers it once. The menu opens the same panel as in
+  PowerPoint, in a window next to Impress: the gallery and forms with live previews, your own code, Live code
+  for the slide in view, VS Code, the list of animations, and the presentation's colours and fonts.
+  Animations go in, are updated and are deleted in place.
+- A rebuild in Impress asks before it deletes something you added to the slides. (Carrying it over, as in
+  PowerPoint, and the footer are not there yet.)
+- **Updates:** `m2p restart` also updates the Impress menu, and asks you to close LibreOffice if it has to.
+- The panel's address in a browser (`m2p open`, Impress) no longer holds the helper's key, only a ticket that
+  works once.
+- **Fix:** when the helper wasn't running, the panel suggested `m2p start`, which doesn't exist. It is
+  `m2p restart`.
+- **Fix:** the list of animations could show an outdated state when it was refreshed twice in a row.
+
 ## 1.2.0 (2026-12-30)
 
 - **Animations for LibreOffice Impress.** `m2p open` has a second button, **Download for Impress**, and

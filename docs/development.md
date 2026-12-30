@@ -5,6 +5,7 @@ pip install -e ".[dev]"
 ruff check . && ruff format --check .              # lint and formatting
 python -m pytest                                     # compiler, presets, helper, security (needs LaTeX)
 cd tests/js && npm install && node test_addin.mjs    # side panel against a mocked PowerPoint (needs Chrome)
+node tests/js/test_impress.mjs                       # the panel with a real LibreOffice Impress
 node tests/js/test_vscode_ext.cjs                    # the VS Code extension, against a stand-in VS Code API
 node tests/js/deck_check.mjs deck.pptx Scene1 Scene2 # a real deck: per-slide code, timed updates, a walk
 ```
@@ -32,7 +33,8 @@ and pull request.
 | `manim2pptx/` | The compiler: recorder, PowerPoint writer, Impress writer (`impress.py`, `motion.py`, `odp.py`). Usable on its own. |
 | `m2p_presets/` | The preset framework (`core.py`: schema, safe expressions, theme, helpers) and one module per subject. |
 | `m2p_helper/` | The helper: server, engine, job pool, previews, theme reader, manifest, ribbon, icons, certificates, CLI. |
-| `m2p_helper/web/` | The add-in: `app.js` interface, `ppt.js` PowerPoint calls, `api.js` helper calls. |
+| `m2p_helper/web/` | The add-in: `app.js` interface, `ppt.js` PowerPoint calls, `impress.js` the same for Impress, `api.js` helper calls. |
+| `m2p_helper/impress/` | The LibreOffice extension (runs inside LibreOffice), packaged by `oxt.py`; `bridge.py` connects it to the panel. |
 | `m2p_helper/vscode/` | The VS Code extension, packaged by `vscode_ext.py`. |
 
 ## Versions
