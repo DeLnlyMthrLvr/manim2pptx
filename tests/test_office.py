@@ -59,7 +59,8 @@ def test_a_closed_window_gets_nothing():
     assert got == [{}] and b.events(timeout=1) == {"command": "p_determinant"}
 
 
-def test_extension_file(tmp_path):
+def test_extension_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(oxt, "AS_SCRIPT", False)
     made = oxt.build(tmp_path / "a.oxt", "https://localhost:8765", "secret", "CA", CATALOG)
     again = oxt.build(tmp_path / "b.oxt", "https://localhost:8765", "secret", "CA", CATALOG)
     assert made.read_bytes() == again.read_bytes()  # so an unchanged extension isn't installed again
@@ -76,6 +77,17 @@ def test_extension_file(tmp_path):
     for icon in menu.xpath("//prop[@*='ImageIdentifier']/value/text()"):
         assert {f"{icon.replace('%origin%/', '')}_{size}.png" for size in (16, 26)} <= names
     assert len(CATEGORY_ICON) >= len(CATALOG["categories"])
+
+
+def test_on_a_mac_the_menu_is_a_script(tmp_path, monkeypatch):
+    """There the program that LibreOffice starts to install a component may never answer."""
+    monkeypatch.setattr(oxt, "AS_SCRIPT", True)
+    with zipfile.ZipFile(oxt.build(tmp_path / oxt.FILE, "http://localhost:1", "k", "", CATALOG)) as z:
+        manifest = z.read("META-INF/manifest.xml").decode()
+        assert "uno-component" not in manifest and 'full-path="menu"' in manifest
+        assert "menu/menu.py" in z.namelist() and b"service:" not in z.read("Addons.xcu")
+    assert oxt.command_url("cat0").startswith(f"vnd.sun.star.script:{oxt.FILE}|menu|menu.py$run(cat0)?")
+    assert cli.EXTENSION.name == oxt.FILE  # LibreOffice finds the script by it
 
 
 def test_libreoffice_gets_the_system_python(monkeypatch):

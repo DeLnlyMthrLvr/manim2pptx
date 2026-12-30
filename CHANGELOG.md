@@ -6,6 +6,19 @@ The version lives only in `m2p_helper/__init__.py`. Bump it in every pull reques
 users see, and move its notes from Unreleased to the new version, so `m2p --version` always tells which
 code runs.
 
+## 1.4.0 (2026-12-30)
+
+- **A rebuild in Impress keeps what you added**, as in PowerPoint: your text boxes, pictures and other shapes
+  move to the new slides, at the same step, in front of or behind the drawing as before, with their own effects.
+  So do notes you wrote, titles you reworded, hidden slides, backgrounds and transitions. The panel lists what it
+  can't keep and asks first: drawn shapes you moved, changed effects, comments, and the place of a slide of your
+  own between an animation's steps.
+- **Undo** in Impress takes a whole update back in one step.
+- **Footer and slide numbers in Impress**, from the panel's Settings, with one number per animation.
+- **Impress on a Mac:** installing the Manim menu could fail with "couldn't connect to pipe", because
+  macOS stops a program that LibreOffice uses for it. On a Mac the menu is now a script, which needs no such program.
+- **LibreOffice 26.8:** slides could not be inserted, because it no longer has a function the menu used.
+
 ## 1.3.0 (2026-12-30)
 
 - **Manim inside LibreOffice Impress.** `m2p setup` adds a **Manim** menu to Impress when LibreOffice is

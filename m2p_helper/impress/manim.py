@@ -24,8 +24,9 @@ from pathlib import Path
 
 import uno
 import unohelper
-from com.sun.star.awt import XCallback
+from com.sun.star.awt import Point, Size, XCallback
 from com.sun.star.beans import PropertyValue
+from com.sun.star.frame import XStatusListener
 from com.sun.star.task import XJobExecutor
 
 NAME = "org.manim2pptx.Commands"
@@ -64,28 +65,51 @@ def prop(name, value):
     return p
 
 
+FOOTER, NUMBER = "M2P Footer", "M2P Slide Number"
+TITLE = "m2p_title"  # Impress adds a number to it when there are several
+
+
+def shapes(page):
+    return [s for s in (page.getByIndex(i) for i in range(page.Count)) if s.Name not in (FOOTER, NUMBER)]
+
+
+def look(s):
+    """Name, place, size and text of a shape."""
+    text = s.getString() if s.ShapeType.endswith(("TitleTextShape", "TextShape")) else ""
+    return (s.Name, s.Position.X, s.Position.Y, s.Size.Width, s.Size.Height, text)
+
+
 def drawing(page):
-    """Name, place, size and text of every shape: how a slide looked when it was made, to tell what is yours."""
-    out = []
-    for i in range(page.Count):
-        s = page.getByIndex(i)
-        text = s.getString() if s.ShapeType.endswith(("TitleTextShape", "TextShape")) else ""
-        out.append((s.Name, s.Position.X, s.Position.Y, s.Size.Width, s.Size.Height, text))
-    return out
+    """How a slide's shapes looked when it was made, to tell later what is yours."""
+    return [look(s) for s in shapes(page)]
 
 
 def like(a, b):
-    """The same shape, give or take the rounding of a saved file."""
-    return a[0] == b[0] and a[5] == b[5] and all(abs(x - y) <= 3 for x, y in zip(a[1:5], b[1:5]))
+    """The same shape in the same place, give or take the rounding of a saved file."""
+    return a[0] == b[0] and all(abs(x - y) <= 3 for x, y in zip(a[1:5], b[1:5]))
 
 
-def main_view(controller):
-    """The view in the middle of the window: ImpressView, SlideSorter, ..."""
-    anywhere = uno.Enum("com.sun.star.drawing.framework.AnchorBindingMode", "INDIRECT")
-    for r in controller.getConfigurationController().getCurrentConfiguration().getResources(None, "", anywhere):
-        if "/view/" in r.ResourceURL and r.Anchor.ResourceURL.endswith("CenterPane"):
-            return r.ResourceURL.split("/")[-1]
-    return ""
+class Ticked(unohelper.Base, XStatusListener):
+    """Hears whether a menu command is ticked."""
+
+    now = False
+
+    def statusChanged(self, event):
+        self.now = event.State is True
+
+    def disposing(self, _):
+        pass
+
+
+def ticked(ctx, controller, command):
+    """Whether a menu command is ticked in a window, as those that choose the view are."""
+    transformer = ctx.ServiceManager.createInstanceWithContext("com.sun.star.util.URLTransformer", ctx)
+    _, url = transformer.parseStrict(uno.createUnoStruct("com.sun.star.util.URL", Complete=command))
+    dispatch, answer = controller.Frame.queryDispatch(url, "_self", 0), Ticked()
+    if dispatch is not None:
+        dispatch.addStatusListener(answer, url)  # answers at once, and again at every change
+        dispatch.removeStatusListener(answer, url)
+    return answer.now
 
 
 def carriers(shapes, most=20):
@@ -105,6 +129,119 @@ def notes(page):
         if s.ShapeType == "com.sun.star.presentation.NotesShape" and not s.IsEmptyPresentationObject:
             return s.getString()
     return ""
+
+
+def children(node):
+    out = []
+    if hasattr(node, "createEnumeration"):
+        e = node.createEnumeration()
+        while e.hasMoreElements():
+            out.append(e.nextElement())
+    return out
+
+
+def nodes(node):
+    return 1 + sum(nodes(n) for n in children(node))
+
+
+def target(node):
+    t = getattr(node, "Target", None)
+    return getattr(t, "Shape", t)  # a paragraph's effect names the paragraph and its shape
+
+
+def moves(node, those):
+    """Does this effect belong to one of the shapes?"""
+    return target(node) in those or any(moves(n, those) for n in children(node))
+
+
+def retarget(node, pairs):
+    """Point a copied effect at the copied shapes: pairs = [(old, new)]."""
+    for old, new in pairs:
+        if target(node) == old:
+            t = node.Target
+            if hasattr(t, "Shape"):
+                t.Shape = new
+                node.Target = t
+            else:
+                node.Target = new
+    for n in children(node):
+        retarget(n, pairs)
+
+
+def sequence(page):
+    """The slide's main sequence of effects: its children are the clicks."""
+    return next(iter(children(page.AnimationNode)), None)
+
+
+def animated(page):
+    """How many effect nodes a slide has. (Its empty containers don't count: Impress adds those by itself.)"""
+    return sum(nodes(click) for click in children(sequence(page)))
+
+
+def background(page):
+    b = page.Background
+    return f"{b.FillStyle.value} {b.FillColor}" if b is not None else ""
+
+
+class Yours:
+    """What you added to or changed on one of an animation's slides."""
+
+    def __init__(self, page, tags):
+        self.page = page
+        self.shapes = []  # (shape, is it behind the drawing?)
+        self.title = self.notes = None  # new text
+        self.steps, self.effects = [], []  # clicks of your own; effects among the animation's
+        self.look = []  # settings of the slide
+        self.lost = []
+        if "M2P_DRAWN" not in tags:
+            return
+        left = [tuple(x) for x in json.loads(tags["M2P_DRAWN"])]
+        total = len(left)
+        same = changed = 0
+        for s in shapes(page):
+            now = look(s)
+            was = next((w for w in left if like(now, w)), None) or next((w for w in left if w[0] == now[0]), None)
+            if was is None:
+                self.shapes.append((s, same + changed == 0))
+                continue
+            left.remove(was)
+            if not like(now, was) or (now[5] != was[5] and not now[0].startswith(TITLE)):
+                changed += 1
+            else:
+                same += 1
+                if now[5] != was[5]:
+                    self.title = (was[5], now[5])
+        if changed or same < total:
+            self.lost.append("changes to the drawn shapes")
+        if notes(page) != tags.get("M2P_NOTES", ""):
+            self.notes = notes(page)
+        if not page.Visible:
+            self.look.append("Visible")
+        if page.TransitionType:
+            self.look += [
+                "TransitionType",
+                "TransitionSubtype",
+                "TransitionDirection",
+                "TransitionDuration",
+                "TransitionFadeColor",
+            ]
+        if background(page) != tags.get("M2P_BG", background(page)):
+            self.look.append("Background")
+        if page.createAnnotationEnumeration().hasMoreElements():
+            self.lost.append("comments")
+        mine = [s for s, _ in self.shapes]
+        extra = 0
+        for click in children(sequence(page)):
+            effects = [e for inner in children(click) for e in children(inner)]
+            own = [e for e in effects if moves(e, mine)]
+            if own and len(own) == len(effects):
+                self.steps.append(click)
+                extra += nodes(click)
+            else:
+                self.effects += own
+                extra += sum(nodes(e) for e in own)
+        if animated(page) - extra != int(tags.get("M2P_EFFECTS", animated(page) - extra)):
+            self.lost.append("changes to the animation's effects")
 
 
 class Slides:
@@ -294,33 +431,151 @@ class Slides:
             self.ids.pop(p, None)
             self.doc.DrawPages.remove(p)
 
+    def yours(self, ids):
+        return [Yours(p, self.tags(p)) for p in map(self.page, ids)]
+
     def op_additions(self, ids):
-        """What of yours is on an animation's slides and would be lost with them."""
-        lost = []
-        for sid in ids:
-            page = self.page(sid)
-            tags, number = self.tags(page), self.pages().index(page) + 1
-            if "M2P_DRAWN" not in tags:
-                continue
-            was = [tuple(x) for x in json.loads(tags["M2P_DRAWN"])]
-            now = drawing(page)
-            left = list(was)
-            changed = extra = 0
-            for shape in now:
-                same = next((w for w in left if like(shape, w)), None)
-                if same is not None:
-                    left.remove(same)
-                elif any(shape[0] == w[0] for w in left):
+        """What you added to an animation's slides, and what of it can't be kept."""
+        pages, found = self.pages(), self.yours(ids)
+        lost = [{"slide": pages.index(y.page) + 1, "what": what} for y in found for what in y.lost]
+        places = [pages.index(y.page) for y in found]
+        between = [n for n in range(min(places), max(places)) if n not in places]
+        lost += [
+            {"slide": n + 1, "what": "the place of your slide between its steps: it goes before them"} for n in between
+        ]
+        kept = {
+            "shapes": sum(len(y.shapes) for y in found),
+            "titles": sum(y.title is not None for y in found),
+            "notes": sum(y.notes is not None for y in found),
+            "other": sum(bool(y.look) for y in found),
+        }
+        return {"kept": kept, "lost": lost, "groups": []}
+
+    def op_replace(self, job, ids, keep=0):
+        """Put a finished job's slides in place of an animation's, with what you added. One step to undo."""
+        undo = self.doc.UndoManager
+        undo.enterUndoContext("Update animation")
+        new = []
+        try:
+            old = self.yours(ids)
+            new = self.paste(self.slides_of(job), old[-1].page)
+            try:
+                for y in old:
+                    self.carry(y, new[self.counterpart(y.page, [o.page for o in old], new)])
+            except Exception:
+                for p in new:
+                    self.doc.DrawPages.remove(p)
+                raise
+            self.op_delete(ids)
+            self.doc.CurrentController.setCurrentPage(new[min(keep, len(new) - 1)])
+            return [self.id(p) for p in new]
+        finally:
+            undo.leaveUndoContext()
+
+    def counterpart(self, page, old, new):
+        """Which new slide continues an old one: the same place, or if the animation has more or fewer slides now,
+        the same line of code, or else the nearest."""
+        at = old.index(page)
+        if len(old) == len(new) or at == 0:
+            return min(at, len(new) - 1)
+        line = self.tags(page).get("M2P_LINE")
+        lines = [self.tags(p).get("M2P_LINE") for p in new]
+        return lines.index(line) if line and line in lines else min(at, len(new) - 1)
+
+    def carry(self, y, page):
+        """Bring what is yours to a new slide."""
+        for name in y.look:
+            setattr(page, name, getattr(y.page, name))
+        if y.notes is not None:
+            sheet = page.getNotesPage()
+            for i in range(sheet.Count):
+                if sheet.getByIndex(i).ShapeType == "com.sun.star.presentation.NotesShape":
+                    sheet.getByIndex(i).setString(y.notes)
+        if y.title is not None:
+            for s in shapes(page):
+                if s.Name.startswith(TITLE) and s.getString() == y.title[0]:  # one changed in the form wins
+                    s.setString(y.title[1])
+        if not y.shapes:
+            return
+        control = self.doc.CurrentController
+        dispatch = self.make("com.sun.star.frame.DispatchHelper").executeDispatch
+        clipboard = self.make("com.sun.star.datatransfer.clipboard.SystemClipboard")
+        saved = clipboard.getContents()
+        control.setCurrentPage(y.page)
+        picked = self.make("com.sun.star.drawing.ShapeCollection")
+        for s, _ in y.shapes:
+            picked.add(s)
+        control.select(picked)
+        dispatch(control.Frame, ".uno:Copy", "", 0, ())
+        before = page.Count
+        control.setCurrentPage(page)
+        self.until(lambda: control.getCurrentPage() == page)
+        dispatch(control.Frame, ".uno:Paste", "", 0, ())
+        self.until(lambda: page.Count >= before + len(y.shapes))
+        with contextlib.suppress(Exception):
+            clipboard.setContents(saved, None)
+        came = [page.getByIndex(i) for i in range(before, page.Count)]
+        if len(came) != len(y.shapes):
+            raise RuntimeError("Impress did not take over the shapes you added.")
+        pairs = [(s, new) for (s, _), new in zip(y.shapes, came)]
+        for old, new in pairs:
+            new.Name, new.Position, new.Size = old.Name, old.Position, old.Size
+        for depth, ((_, behind), new) in enumerate(zip(y.shapes, came)):
+            if behind:
+                new.ZOrder = depth
+        clicks = sequence(page)
+        for effect in y.effects:
+            copy = effect.createClone()
+            retarget(copy, pairs)
+            first = next(iter(children(clicks)), None)
+            children(first)[-1].appendChild(copy)
+        for click in y.steps:
+            copy = click.createClone()
+            retarget(copy, pairs)
+            clicks.appendChild(copy)
+
+    def op_footer(self, text, numbers, skip_first, font, colours, plain):
+        """The footer and the slide numbers on every slide, as the PowerPoint side does it (ppt.js, syncFooter): an
+        animation's slides share one number. Returns how many boxes changed."""
+        pages, changed, n, last = self.pages(), 0, 0, None
+        w, h = pages[0].Width, pages[0].Height
+        size = max(9, min(14, round(h / 100 * 72 / 25.4 * 0.022)))
+        margin, tall = w * 0.025, size * 2 * 25.4 / 72 * 100
+        top = h - margin * 0.6 - tall
+        for i, page in enumerate(pages):
+            uid = self.tags(page).get("M2P_SCENE_UID")
+            n += not uid or uid != last
+            last = uid
+            show = not (skip_first and i == 0)
+            colour = int(colours.get(uid, plain).lstrip("#"), 16)
+            for name, words, x, width, side in (
+                (FOOTER, text if show else "", margin, w * 0.7, "LEFT"),
+                (NUMBER, str(n) if show and numbers else "", w - margin - w * 0.1, w * 0.1, "RIGHT"),
+            ):
+                have = [s for s in (page.getByIndex(k) for k in range(page.Count)) if s.Name == name]
+                for s in have[1:] if words else have:
+                    page.remove(s)
                     changed += 1
+                if not words:
+                    continue
+                if have:
+                    s = have[0]
+                    if (s.getString(), s.CharColor, s.CharFontName) == (words, colour, font or s.CharFontName):
+                        continue
                 else:
-                    extra += 1
-            if extra:
-                lost.append({"slide": number, "what": "shapes, text or pictures you added"})
-            if changed or len(now) - extra < len(was):
-                lost.append({"slide": number, "what": "drawn shapes you changed or deleted"})
-            if notes(page) != tags.get("M2P_NOTES", ""):
-                lost.append({"slide": number, "what": "your notes"})
-        return {"kept": {"shapes": 0, "titles": 0, "notes": 0, "other": 0}, "lost": lost, "groups": []}
+                    s = self.doc.createInstance("com.sun.star.drawing.TextShape")
+                    page.add(s)
+                    s.Name = name
+                s.setString(words)
+                s.TextAutoGrowHeight = s.TextAutoGrowWidth = s.TextWordWrap = False
+                s.TextVerticalAdjust = uno.Enum("com.sun.star.drawing.TextVerticalAdjust", "CENTER")
+                s.ParaAdjust = uno.Enum("com.sun.star.style.ParagraphAdjust", side)
+                s.CharHeight, s.CharColor = size, colour
+                if font:
+                    s.CharFontName = font
+                s.Size, s.Position = Size(round(width), round(tall)), Point(round(x), round(top))
+                changed += 1
+        return changed
 
     def op_insert(self, job, after=None):
         """Put a finished job's slides after a slide (or the selection, but never inside an animation).
@@ -332,26 +587,32 @@ class Slides:
             uid = self.tags(at).get("M2P_SCENE_UID")
             while uid and i + 1 < len(pages) and self.tags(pages[i + 1]).get("M2P_SCENE_UID") == uid:
                 i += 1
-        new = self.paste(base64.b64decode(helper("GET", f"/api/jobs/{job}/odp", timeout=180)["odp_b64"]), pages[i])
+        new = self.paste(self.slides_of(job), pages[i])
         self.doc.CurrentController.setCurrentPage(new[0])
         return [self.id(p) for p in new]
+
+    def slides_of(self, job):
+        return base64.b64decode(helper("GET", f"/api/jobs/{job}/odp", timeout=180)["odp_b64"])
+
+    def until(self, ready, seconds=10):
+        """Views open, and slides arrive, once LibreOffice gets round to it."""
+        toolkit = self.make("com.sun.star.awt.Toolkit")
+        end = time.time() + seconds
+        while not ready() and time.time() < end:
+            toolkit.processEventsToIdle()
+            time.sleep(0.02)
+        toolkit.processEventsToIdle()
 
     def paste(self, odp, after):
         """Slides are copied through the clipboard: it is LibreOffice's only way that brings their effects. It
         leaves the tags behind, so those are written afterwards; your clipboard is put back."""
         dispatch = self.make("com.sun.star.frame.DispatchHelper").executeDispatch
-        toolkit = self.make("com.sun.star.awt.Toolkit")
 
-        def until(ready, seconds=10):  # views open, and slides arrive, once LibreOffice gets round to it
-            end = time.time() + seconds
-            while not ready() and time.time() < end:
-                toolkit.processEventsToIdle()
-                time.sleep(0.02)
+        def view(controller, command):
+            dispatch(controller.Frame, command, "", 0, ())
+            self.until(lambda: ticked(self.ctx, controller, command))
 
-        def sorter(controller):  # the slide sorter, where whole slides are copied and pasted
-            dispatch(controller.Frame, ".uno:DiaMode", "", 0, ())
-            until(lambda: main_view(controller) == "SlideSorter")
-            toolkit.processEventsToIdle()
+        sorter = ".uno:DiaMode"  # where whole slides are copied and pasted
 
         clipboard = self.make("com.sun.star.datatransfer.clipboard.SystemClipboard")
         yours = clipboard.getContents()
@@ -369,14 +630,14 @@ class Slides:
             first = made.getByIndex(0)
             if (first.Width, first.Height) != (after.Width, after.Height):  # Impress would ask about scaling
                 raise RuntimeError("The slide size changed meanwhile. Please try again.")
-            sorter(source.CurrentController)
+            view(source.CurrentController, sorter)
             for command in (".uno:SelectAll", ".uno:Copy"):
                 dispatch(source.CurrentController.Frame, command, "", 0, ())
             control.setCurrentPage(after)
-            sorter(control)
+            view(control, sorter)
             dispatch(control.Frame, ".uno:Paste", "", 0, ())
-            until(lambda: self.doc.DrawPages.Count >= len(before) + made.Count)
-            dispatch(control.Frame, ".uno:NormalMultiPaneGUI", "", 0, ())
+            self.until(lambda: self.doc.DrawPages.Count >= len(before) + made.Count)
+            view(control, ".uno:NormalMultiPaneGUI")
             new = [p for p in self.pages() if p not in before]
             if len(new) != made.Count:
                 for p in new:
@@ -386,6 +647,7 @@ class Slides:
                 old = made.getByIndex(i)
                 drawn = json.dumps(drawing(page), separators=(",", ":"))
                 tags = {**self.tags(old), **self.tags(old, heavy=True), "M2P_DRAWN": drawn, "M2P_NOTES": notes(page)}
+                tags |= {"M2P_EFFECTS": str(animated(page)), "M2P_BG": background(page)}
                 self.tag(page, tags)
                 tags.pop("M2P_FILES_GZ_B64", None)  # pictures and data are too large to keep twice
                 self.spare(page, tags)

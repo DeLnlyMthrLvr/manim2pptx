@@ -20,6 +20,7 @@ from .icons import CATEGORY_ICON
 from .preset_icons import ICONS as PRESET_ICONS
 
 ID = "org.manim2pptx.impress"
+FILE = "manim2pptx.oxt"  # LibreOffice knows the extension by its file name too
 HERE = Path(__file__).parent
 CONTEXT = "com.sun.star.presentation.PresentationDocument"
 # label, command, icon
@@ -50,8 +51,31 @@ def _node(name: str, inner: str) -> str:
     return f'<node oor:name={quoteattr(name)} oor:op="replace">{inner}</node>'
 
 
+# How the menu reaches manim.py. Normally it is a UNO component. To install one, LibreOffice starts a second
+# program, `uno`, which it signs so that macOS (27 at least) kills it when the install comes from a terminal:
+# "Launch Constraint Violation" in the crash report, "couldn't connect to pipe" for you. A script needs no second
+# program, but on Ubuntu it needs a package that few have. So: a script on a Mac only.
+AS_SCRIPT = platform.system() == "Darwin"
+MANIFEST = {
+    False: ("application/vnd.sun.star.uno-component;type=Python", "manim.py"),
+    True: ("application/vnd.sun.star.framework-script", "menu"),
+}
+
+
+def _root() -> bool:
+    """As root LibreOffice installs extensions for every user, or not at all."""
+    return getattr(os, "geteuid", lambda: 1)() == 0
+
+
+def command_url(command: str) -> str:
+    if AS_SCRIPT:
+        place = "share" if _root() else "user"
+        return f"vnd.sun.star.script:{FILE}|menu|menu.py$run({command})?language=Python&location={place}:uno_packages"
+    return f"service:org.manim2pptx.Commands?{command}"
+
+
 def _command(command: str) -> str:
-    return _prop("URL", f"service:org.manim2pptx.Commands?{command}")
+    return _prop("URL", command_url(command))
 
 
 def addons(catalog: dict) -> tuple[str, set[str]]:
@@ -118,17 +142,18 @@ def build(out: Path, url: str, key: str, ca: str, catalog: dict) -> Path:
         '<publisher><name lang="en" xlink:href="https://github.com/DeLnlyMthrLvr/manim2pptx">manim2pptx</name></publisher>'
         '<dependencies><l:LibreOffice-minimal-version value="7.4" d:name="LibreOffice 7.4"/></dependencies></description>'
     )
+    kind, code = MANIFEST[AS_SCRIPT]
     files = {
         "META-INF/manifest.xml": (
             '<?xml version="1.0" encoding="UTF-8"?>\n<manifest:manifest xmlns:manifest="http://openoffice.org/2001/manifest">'
-            '<manifest:file-entry manifest:media-type="application/vnd.sun.star.uno-component;type=Python" '
-            'manifest:full-path="manim.py"/><manifest:file-entry '
+            f'<manifest:file-entry manifest:media-type="{kind}" manifest:full-path="{code}"/><manifest:file-entry '
             'manifest:media-type="application/vnd.sun.star.configuration-data" manifest:full-path="Addons.xcu"/>'
             "</manifest:manifest>"
         ),
         "description.xml": description,
         "Addons.xcu": xcu,
         "manim.py": (HERE / "impress" / "manim.py").read_text(encoding="utf-8"),
+        "menu/menu.py": (HERE / "impress" / "menu.py").read_text(encoding="utf-8"),
         "config.json": json.dumps({"url": url, "key": key, "ca": ca, "version": version}),
     }
     data = io.BytesIO()
@@ -185,8 +210,8 @@ def clean_env() -> dict[str, str]:
 def _run(tool: str, *args: str) -> subprocess.CompletedProcess:
     profile = os.environ.get("M2P_LO_PROFILE")  # the tests use a LibreOffice profile of their own
     where = [f"-env:UserInstallation={Path(profile).as_uri()}"] if profile else []
-    if getattr(os, "geteuid", lambda: 1)() == 0:
-        args = (args[0], "--shared", *args[1:])  # as root it installs for every user, or not at all
+    if _root():
+        args = (args[0], "--shared", *args[1:])
     return subprocess.run([tool, *args, *where], capture_output=True, text=True, timeout=300, env=clean_env())
 
 

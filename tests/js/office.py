@@ -31,8 +31,11 @@ def do_open(ctx, desktop, url):
     desktop.loadComponentFromURL(url, "_blank", 0, ())
 
 
-def do_menu(ctx, desktop, command):
-    ctx.ServiceManager.createInstanceWithContext("org.manim2pptx.Commands", ctx).trigger(command)
+def do_menu(ctx, desktop, url):
+    frame = desktop.CurrentComponent.CurrentController.Frame
+    ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx).executeDispatch(
+        frame, url, "_self", 0, ()
+    )
 
 
 def effects(page):
@@ -88,24 +91,110 @@ def do_go(ctx, desktop, n):
     doc.CurrentController.setCurrentPage(doc.DrawPages.getByIndex(int(n)))
 
 
-def do_remove(ctx, desktop, n):
-    slides = desktop.CurrentComponent.DrawPages
-    slides.remove(slides.getByIndex(int(n)))
-
-
 def do_duplicate(ctx, desktop, n):
     """Duplicate a slide, as from the slide list's menu: the copy lands right after it."""
     doc = desktop.CurrentComponent
     doc.duplicate(doc.DrawPages.getByIndex(int(n)))
 
 
-def do_write(ctx, desktop, n, text):
-    """Put a text box on a slide, as you would."""
+def do_write(ctx, desktop, n, text, y=2000, behind="", click=""):
+    """Put a text box on a slide, as you would: behind everything, or with an effect of its own on a click."""
     doc = desktop.CurrentComponent
+    page = doc.DrawPages.getByIndex(int(n))
     box = doc.createInstance("com.sun.star.drawing.TextShape")
-    box.Position, box.Size = Point(2000, 2000), Size(8000, 1500)
-    doc.DrawPages.getByIndex(int(n)).add(box)
+    box.Position, box.Size = Point(2000, int(y)), Size(8000, 1500)
+    page.add(box)
     box.setString(text)
+    if behind:
+        box.ZOrder = 0
+    if click:
+
+        def make(kind):
+            return ctx.ServiceManager.createInstanceWithContext(f"com.sun.star.animations.{kind}", ctx)
+
+        def value(name, v):
+            return uno.createUnoStruct("com.sun.star.beans.NamedValue", name, v)
+
+        step, inner, effect, show = (make(k) for k in ("ParallelTimeContainer",) * 3 + ("AnimateSet",))
+        step.Begin = uno.Enum("com.sun.star.animations.Timing", "INDEFINITE")
+        inner.Begin = effect.Begin = show.Begin = 0.0
+        step.Fill = inner.Fill = effect.Fill = show.Fill = 3
+        effect.UserData = (value("node-type", 1), value("preset-class", 1), value("preset-id", "ooo-entrance-appear"))
+        show.Target, show.AttributeName, show.To, show.Duration = box, "Visibility", True, 0.001
+        effect.appendChild(show)
+        inner.appendChild(effect)
+        step.appendChild(inner)
+        next(_each(page.AnimationNode)).appendChild(step)
+
+
+def _shape(page, name):
+    return next(s for s in (page.getByIndex(i) for i in range(page.Count)) if s.Name.startswith(name))
+
+
+def do_note(ctx, desktop, n, text):
+    sheet = desktop.CurrentComponent.DrawPages.getByIndex(int(n)).getNotesPage()
+    for i in range(sheet.Count):
+        if sheet.getByIndex(i).ShapeType.endswith("NotesShape"):
+            sheet.getByIndex(i).setString(text)
+
+
+def do_retitle(ctx, desktop, n, text):
+    _shape(desktop.CurrentComponent.DrawPages.getByIndex(int(n)), "m2p_title").setString(text)
+
+
+def do_hide(ctx, desktop, n):
+    desktop.CurrentComponent.DrawPages.getByIndex(int(n)).Visible = False
+
+
+def do_move(ctx, desktop, n):
+    """Move the first drawn shape of a slide."""
+    page = desktop.CurrentComponent.DrawPages.getByIndex(int(n))
+    s = next(
+        s for s in (page.getByIndex(i) for i in range(page.Count)) if s.Name.startswith("m") and s.Name[1:].isdigit()
+    )
+    s.Position = Point(s.Position.X + 500, s.Position.Y)
+
+
+def do_remove(ctx, desktop, n):
+    slides = desktop.CurrentComponent.DrawPages
+    slides.remove(slides.getByIndex(int(n)))
+
+
+def do_undo(ctx, desktop):
+    desktop.CurrentComponent.UndoManager.undo()
+
+
+def do_look(ctx, desktop, n):
+    """Everything on one slide that isn't a drawing."""
+    page = desktop.CurrentComponent.DrawPages.getByIndex(int(n))
+    sheet = page.getNotesPage()
+    found = [page.getByIndex(i) for i in range(page.Count)]
+    return {
+        "texts": {
+            s.getString(): [s.Name, s.Position.X, s.Position.Y, s.ZOrder]
+            for s in found
+            if s.ShapeType.endswith("TextShape")
+        },
+        "steps": [
+            any(_aims(c, s) for s in found if s.ShapeType.endswith("TextShape"))
+            for c in _each(next(_each(page.AnimationNode)))
+        ]
+        if page.AnimationNode.hasElements()
+        else [],
+        "notes": "".join(
+            s.getString()
+            for s in (sheet.getByIndex(i) for i in range(sheet.Count))
+            if s.ShapeType.endswith("NotesShape")
+        ),
+        "visible": page.Visible,
+        "count": page.Count,
+    }
+
+
+def _aims(node, shape):
+    return getattr(node, "Target", None) == shape or (
+        hasattr(node, "createEnumeration") and any(_aims(n, shape) for n in _each(node))
+    )
 
 
 def do_save(ctx, desktop, url, reopen=""):
