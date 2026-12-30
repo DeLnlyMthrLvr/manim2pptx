@@ -16,8 +16,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "m2p-impress-"));
 const env = { ...process.env, M2P_HOME: path.join(tmp, "home"), M2P_LO_PROFILE: path.join(tmp, "profile"), M2P_NO_VSCODE_EXT: "1" };
 const results = [], started = [];
 const ok = (name, cond, detail = "") => { results.push(!!cond); console.log(`${cond ? "ok  " : "FAIL"} ${name}${cond ? "" : "  -> " + detail}`); };
-const office = (...args) => JSON.parse(execFileSync(OFFICE_PY, [path.join(HERE, "office.py"), String(OFFICE), ...args.map(String)], { env, timeout: 90000 }).toString() || "null");
-const run = (cmd, args, extra = {}) => { const p = spawn(cmd, args, { env: { ...env, ...extra }, cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }); started.push(p); return p; };
+// LibreOffice and its Python get none of this environment's own Python (oxt.clean_env does the same)
+const plain = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(LD_LIBRARY_PATH|PYTHON.*|VIRTUAL_ENV)$/.test(k)));
+const office = (...args) => JSON.parse(execFileSync(OFFICE_PY, [path.join(HERE, "office.py"), String(OFFICE), ...args.map(String)], { env: plain, timeout: 90000 }).toString() || "null");
+const run = (cmd, args, vars = env) => { const p = spawn(cmd, args, { env: vars, cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }); started.push(p); return p; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
@@ -39,7 +41,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, "google-chrome"), `#!/bin/sh\necho "$@" >> ${opened}\n`, { mode: 0o755 });
   run("soffice", [`-env:UserInstallation=file://${env.M2P_LO_PROFILE}`, "--headless", "--norestore", "--nologo", "--nofirststartwizard",
-    `--accept=socket,host=127.0.0.1,port=${OFFICE};urp;`], { PATH: `${bin}:${process.env.PATH}` });
+    `--accept=socket,host=127.0.0.1,port=${OFFICE};urp;`], { ...plain, PATH: `${bin}:${process.env.PATH}` });
   const deckFile = path.join(tmp, "deck.fodp");
   fs.writeFileSync(deckFile, DECK);
   office("open", `file://${deckFile}`);

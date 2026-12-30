@@ -171,12 +171,19 @@ def running() -> bool:
         return False
 
 
+def clean_env() -> dict[str, str]:
+    """This program's environment without what belongs to its own Python (a virtual environment, conda):
+    LibreOffice brings its own or uses the system's, and crashes with another one's libraries."""
+    ours = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX")
+    return {k: v for k, v in os.environ.items() if k not in ours}
+
+
 def _run(tool: str, *args: str) -> subprocess.CompletedProcess:
     profile = os.environ.get("M2P_LO_PROFILE")  # the tests use a LibreOffice profile of their own
     where = [f"-env:UserInstallation={Path(profile).as_uri()}"] if profile else []
     if getattr(os, "geteuid", lambda: 1)() == 0:
         args = (args[0], "--shared", *args[1:])  # as root it installs for every user, or not at all
-    return subprocess.run([tool, *args, *where], capture_output=True, text=True, timeout=300)
+    return subprocess.run([tool, *args, *where], capture_output=True, text=True, timeout=300, env=clean_env())
 
 
 def installed(tool: str) -> str | None:
