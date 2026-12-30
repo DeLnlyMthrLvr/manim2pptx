@@ -26,6 +26,7 @@ import uno
 import unohelper
 from com.sun.star.awt import Point, Size, XCallback
 from com.sun.star.beans import PropertyValue
+from com.sun.star.frame import XStatusListener
 from com.sun.star.task import XJobExecutor
 
 NAME = "org.manim2pptx.Commands"
@@ -88,13 +89,27 @@ def like(a, b):
     return a[0] == b[0] and all(abs(x - y) <= 3 for x, y in zip(a[1:5], b[1:5]))
 
 
-def main_view(controller):
-    """The view in the middle of the window: ImpressView, SlideSorter, ..."""
-    anywhere = uno.Enum("com.sun.star.drawing.framework.AnchorBindingMode", "INDIRECT")
-    for r in controller.getConfigurationController().getCurrentConfiguration().getResources(None, "", anywhere):
-        if "/view/" in r.ResourceURL and r.Anchor.ResourceURL.endswith("CenterPane"):
-            return r.ResourceURL.split("/")[-1]
-    return ""
+class Ticked(unohelper.Base, XStatusListener):
+    """Hears whether a menu command is ticked."""
+
+    now = False
+
+    def statusChanged(self, event):
+        self.now = event.State is True
+
+    def disposing(self, _):
+        pass
+
+
+def ticked(ctx, controller, command):
+    """Whether a menu command is ticked in a window, as those that choose the view are."""
+    transformer = ctx.ServiceManager.createInstanceWithContext("com.sun.star.util.URLTransformer", ctx)
+    _, url = transformer.parseStrict(uno.createUnoStruct("com.sun.star.util.URL", Complete=command))
+    dispatch, answer = controller.Frame.queryDispatch(url, "_self", 0), Ticked()
+    if dispatch is not None:
+        dispatch.addStatusListener(answer, url)  # answers at once, and again at every change
+        dispatch.removeStatusListener(answer, url)
+    return answer.now
 
 
 def carriers(shapes, most=20):
@@ -593,9 +608,11 @@ class Slides:
         leaves the tags behind, so those are written afterwards; your clipboard is put back."""
         dispatch = self.make("com.sun.star.frame.DispatchHelper").executeDispatch
 
-        def sorter(controller):  # the slide sorter, where whole slides are copied and pasted
-            dispatch(controller.Frame, ".uno:DiaMode", "", 0, ())
-            self.until(lambda: main_view(controller) == "SlideSorter")
+        def view(controller, command):
+            dispatch(controller.Frame, command, "", 0, ())
+            self.until(lambda: ticked(self.ctx, controller, command))
+
+        sorter = ".uno:DiaMode"  # where whole slides are copied and pasted
 
         clipboard = self.make("com.sun.star.datatransfer.clipboard.SystemClipboard")
         yours = clipboard.getContents()
@@ -613,15 +630,14 @@ class Slides:
             first = made.getByIndex(0)
             if (first.Width, first.Height) != (after.Width, after.Height):  # Impress would ask about scaling
                 raise RuntimeError("The slide size changed meanwhile. Please try again.")
-            sorter(source.CurrentController)
+            view(source.CurrentController, sorter)
             for command in (".uno:SelectAll", ".uno:Copy"):
                 dispatch(source.CurrentController.Frame, command, "", 0, ())
             control.setCurrentPage(after)
-            sorter(control)
+            view(control, sorter)
             dispatch(control.Frame, ".uno:Paste", "", 0, ())
             self.until(lambda: self.doc.DrawPages.Count >= len(before) + made.Count)
-            dispatch(control.Frame, ".uno:NormalMultiPaneGUI", "", 0, ())
-            self.until(lambda: main_view(control) == "ImpressView")
+            view(control, ".uno:NormalMultiPaneGUI")
             new = [p for p in self.pages() if p not in before]
             if len(new) != made.Count:
                 for p in new:

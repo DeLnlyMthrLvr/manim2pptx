@@ -10,7 +10,10 @@ import puppeteer from "puppeteer-core";
 const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, "../..");
 const PORT = 8799, OFFICE = 8798, BASE = `http://localhost:${PORT}`;
 const PY = process.env.PYTHON || "python3";                // has manim2pptx
-const OFFICE_PY = process.env.OFFICE_PYTHON || "/usr/bin/python3"; // has LibreOffice's uno module
+const MAC = process.platform === "darwin", APP = "/Applications/LibreOffice.app/Contents";
+const SOFFICE = MAC ? `${APP}/MacOS/soffice` : "soffice";
+const OFFICE_PY = process.env.OFFICE_PYTHON || (MAC ? `${APP}/Resources/python` : "/usr/bin/python3"); // has LibreOffice's uno module
+const CHROME = process.env.CHROME || (MAC ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome");
 const SHOTS = process.env.SHOTS;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "m2p-impress-"));
 const env = { ...process.env, M2P_HOME: path.join(tmp, "home"), M2P_LO_PROFILE: path.join(tmp, "profile"), M2P_NO_VSCODE_EXT: "1" };
@@ -40,8 +43,8 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
   // Chrome as the extension finds it: it writes down the address instead of opening a window
   const bin = path.join(tmp, "bin"), opened = path.join(tmp, "opened");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "google-chrome"), `#!/bin/sh\necho "$@" >> ${opened}\n`, { mode: 0o755 });
-  run("soffice", [`-env:UserInstallation=file://${env.M2P_LO_PROFILE}`, "--headless", "--norestore", "--nologo", "--nofirststartwizard",
+  fs.writeFileSync(path.join(bin, MAC ? "open" : "google-chrome"), `#!/bin/sh\necho "$@" >> ${opened}\n`, { mode: 0o755 });
+  run(SOFFICE, [`-env:UserInstallation=file://${env.M2P_LO_PROFILE}`, "--headless", "--norestore", "--nologo", "--nofirststartwizard",
     `--accept=socket,host=127.0.0.1,port=${OFFICE};urp;`], { ...plain, PATH: `${bin}:${plain.PATH}` });
   const deckFile = path.join(tmp, "deck.fodp");
   fs.writeFileSync(deckFile, DECK);
@@ -50,10 +53,10 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
   office("menu", "p_vector_addition");
   for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await wait(100);
   const args = fs.readFileSync(opened, "utf8").trim();
-  ok("the menu opens the panel in a window of its own", args.startsWith(`--app=${BASE}/addin/taskpane.html?impress=1&t=`) && args.includes(" --window-size"), args);
+  ok("the menu opens the panel in a window of its own", args.includes(`--app=${BASE}/addin/taskpane.html?impress=1&t=`) && args.includes(" --window-size"), args);
   ok("without the key on its command line", !args.includes(KEY));
 
-  const browser = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-gpu"] });
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox", "--disable-gpu"] });
   try {
     const page = await browser.newPage(), errors = [];
     await page.setViewport({ width: 460, height: 900 });
@@ -64,7 +67,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     const notice = () => page.$eval("#notice", (e) => (e.classList.contains("hidden") ? "" : e.textContent));
     const until = (fn, ...a) => page.waitForFunction(fn, { timeout: 60000 }, ...a).catch(async (e) => { await shot("failed"); throw new Error(`${e.message}; the panel says: ${await notice()}`); });
     const idle = () => until(() => !App.busy);
-    await page.goto(args.split(" ")[0].slice(6));
+    await page.goto(args.match(/--app=(\S+)/)[1]);
     await until(() => App.view === "form" && App.preset && App.preset.id === "vector_addition");
     ok("the panel opens on what was chosen in the menu", true);
     ok("it knows it is next to Impress", await page.evaluate(() => PPT.app === "Impress" && !App.studio && document.querySelector("#btn-insert").textContent === "Insert slides"));

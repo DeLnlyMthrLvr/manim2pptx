@@ -50,3 +50,37 @@ jobs:
           node test_vscode_ext.cjs
           node test_addin.mjs
           PYTHON="$(which python)" node test_impress.mjs
+
+  # the newest LibreOffice, on a Mac (the job above has Ubuntu's, which is older)
+  impress-mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: LibreOffice, Cairo, LaTeX
+        run: |
+          brew install cairo pango pkgconf
+          brew install --cask libreoffice basictex
+          sudo /Library/TeX/texbin/tlmgr update --self
+          sudo /Library/TeX/texbin/tlmgr install standalone preview dvisvgm babel-english doublestroke relsize \
+            ragged2e everysel setspace rsfs fundus-calligra calligra wasysym wasy physics jknapltx microtype tipa cm-super
+          echo /Library/TeX/texbin >> "$GITHUB_PATH"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Impress
+        working-directory: tests/js
+        run: |
+          npm ci
+          PYTHON="$(which python)" node test_impress.mjs

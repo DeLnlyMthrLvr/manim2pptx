@@ -78,6 +78,14 @@ def test_extension_file(tmp_path):
     assert len(CATEGORY_ICON) >= len(CATALOG["categories"])
 
 
+def test_installing_runs_no_python(tmp_path):
+    """A .py named in the manifest is run by a second program during the install, which failed on a Mac."""
+    with zipfile.ZipFile(oxt.build(tmp_path / "x.oxt", "http://localhost:1", "k", "", CATALOG)) as z:
+        assert ".py" not in z.read("META-INF/manifest.xml").decode()
+        listed = etree.fromstring(z.read("manim.components"))[0]
+    assert listed.get("uri") == "manim.py" and listed[0].get("name") == "org.manim2pptx.Commands"
+
+
 def test_libreoffice_gets_the_system_python(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "/somewhere")
     monkeypatch.setenv("PATH", "/home/me/conda/bin:/usr/bin")

@@ -121,10 +121,17 @@ def build(out: Path, url: str, key: str, ca: str, catalog: dict) -> Path:
     files = {
         "META-INF/manifest.xml": (
             '<?xml version="1.0" encoding="UTF-8"?>\n<manifest:manifest xmlns:manifest="http://openoffice.org/2001/manifest">'
-            '<manifest:file-entry manifest:media-type="application/vnd.sun.star.uno-component;type=Python" '
-            'manifest:full-path="manim.py"/><manifest:file-entry '
+            '<manifest:file-entry manifest:media-type="application/vnd.sun.star.uno-components" '
+            'manifest:full-path="manim.components"/><manifest:file-entry '
             'manifest:media-type="application/vnd.sun.star.configuration-data" manifest:full-path="Addons.xcu"/>'
             "</manifest:manifest>"
+        ),
+        # Says what manim.py provides. Naming manim.py itself in the manifest makes LibreOffice start a second
+        # program just to ask it, and on a Mac that program may never answer.
+        "manim.components": (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<components xmlns="http://openoffice.org/2010/uno-components">'
+            '<component loader="com.sun.star.loader.Python" uri="manim.py"><implementation name="org.manim2pptx.Commands">'
+            '<service name="org.manim2pptx.Commands"/></implementation></component></components>'
         ),
         "description.xml": description,
         "Addons.xcu": xcu,
