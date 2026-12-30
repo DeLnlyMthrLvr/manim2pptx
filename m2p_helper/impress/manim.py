@@ -88,6 +88,16 @@ def main_view(controller):
     return ""
 
 
+def carriers(shapes, most=20):
+    """The first shapes that can hold attributes, with those (pictures and groups can't, but a group's parts can)."""
+    for i in range(min(shapes.Count, most)):
+        s = shapes.getByIndex(i)
+        if s.PropertySetInfo.hasPropertyByName("UserDefinedAttributes"):
+            yield s, s.UserDefinedAttributes
+        elif hasattr(s, "Count"):
+            yield from carriers(s, 1)
+
+
 def notes(page):
     sheet = page.getNotesPage()
     for i in range(sheet.Count):
@@ -164,24 +174,27 @@ class Slides:
 
     def spare(self, page, values):
         """Duplicated and copied slides lose their tags, but their shapes keep theirs: a copy goes there."""
-        if page.Count:
-            shape = page.getByIndex(0)
-            attrs = shape.UserDefinedAttributes
-            if attrs.hasByName("m2p:M2P_TAGS"):
+        for shape, attrs in carriers(page):
+            had = attrs.hasByName("m2p:M2P_TAGS")
+            if had:
                 attrs.removeByName("m2p:M2P_TAGS")
             if values:
                 a = uno.createUnoStruct("com.sun.star.xml.AttributeData")
                 a.Namespace, a.Type, a.Value = NS, "CDATA", json.dumps(values)
                 attrs.insertByName("m2p:M2P_TAGS", a)
-            shape.UserDefinedAttributes = attrs
+            if had or values:
+                shape.UserDefinedAttributes = attrs
+                return
 
     def restore(self, page):
         if page in self.checked:
             return
         self.checked.add(page)
-        attrs = getattr(page.getByIndex(0), "UserDefinedAttributes", None) if page.Count else None
-        if attrs is not None and attrs.hasByName("m2p:M2P_TAGS") and not self.tags(page):
-            self.tag(page, json.loads(attrs.getByName("m2p:M2P_TAGS").Value))
+        if self.tags(page):
+            return
+        for _, attrs in carriers(page):
+            if attrs.hasByName("m2p:M2P_TAGS"):
+                return self.tag(page, json.loads(attrs.getByName("m2p:M2P_TAGS").Value))
 
     # -- what the panel asks for (op_...)
     def op_deck(self):

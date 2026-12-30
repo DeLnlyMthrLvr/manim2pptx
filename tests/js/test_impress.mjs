@@ -121,6 +121,19 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     st = office("state");
     ok("Delete removes its slides only", st.slides.length === 2, st.slides.length);
 
+    // a surface: pictures and groups of hundreds of shapes
+    office("go", 0);
+    office("menu", "p_surface_plot");
+    await until(() => App.view === "form" && App.preset.id === "surface_plot");
+    await idle();
+    await page.evaluate(() => { App.values.resolution = 12; });
+    await page.click("#btn-insert");
+    await until(() => /Inserted 4 slides/.test(document.querySelector("#notice").textContent));
+    ok("a 3D surface goes in", office("state").slides[2].tags > 5);
+    office("menu", "showDeck");
+    await until(() => [...document.querySelectorAll("#deck-list .tags")].some((e) => e.textContent === "Surface plot"));
+    for (let i = 0; i < 4; i++) office("remove", 1);
+
     // your own code, then one of its slides duplicated: Impress drops a duplicated slide's tags
     office("go", 0);
     office("menu", "showCode");

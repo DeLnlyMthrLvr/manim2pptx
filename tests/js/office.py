@@ -88,6 +88,11 @@ def do_go(ctx, desktop, n):
     doc.CurrentController.setCurrentPage(doc.DrawPages.getByIndex(int(n)))
 
 
+def do_remove(ctx, desktop, n):
+    slides = desktop.CurrentComponent.DrawPages
+    slides.remove(slides.getByIndex(int(n)))
+
+
 def do_duplicate(ctx, desktop, n):
     """Duplicate a slide, as from the slide list's menu: the copy lands right after it."""
     doc = desktop.CurrentComponent
