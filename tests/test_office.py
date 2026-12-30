@@ -78,6 +78,14 @@ def test_extension_file(tmp_path):
     assert len(CATEGORY_ICON) >= len(CATALOG["categories"])
 
 
+def test_libreoffice_gets_the_system_python(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/somewhere")
+    monkeypatch.setenv("PATH", "/home/me/conda/bin:/usr/bin")
+    monkeypatch.setattr(oxt.platform, "system", lambda: "Linux")
+    env = oxt.clean_env()
+    assert "PYTHONPATH" not in env and "conda" not in env["PATH"] and "/usr/bin" in env["PATH"]
+
+
 @pytest.fixture
 def office(monkeypatch, tmp_path):
     """LibreOffice as update_impress sees it."""
