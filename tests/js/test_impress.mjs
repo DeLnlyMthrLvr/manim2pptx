@@ -1,0 +1,165 @@
+/* The side panel with a real LibreOffice Impress: installs the extension in a profile of its own, chooses from
+ * its menu, and inserts, edits, re-renders and deletes animations.   node tests/js/test_impress.mjs   */
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import puppeteer from "puppeteer-core";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url)), ROOT = path.resolve(HERE, "../..");
+const PORT = 8799, OFFICE = 8798, BASE = `http://localhost:${PORT}`;
+const PY = process.env.PYTHON || "python3";                // has manim2pptx
+const OFFICE_PY = process.env.OFFICE_PYTHON || "/usr/bin/python3"; // has LibreOffice's uno module
+const SHOTS = process.env.SHOTS;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "m2p-impress-"));
+const env = { ...process.env, M2P_HOME: path.join(tmp, "home"), M2P_LO_PROFILE: path.join(tmp, "profile"), M2P_NO_VSCODE_EXT: "1" };
+const results = [], started = [];
+const ok = (name, cond, detail = "") => { results.push(!!cond); console.log(`${cond ? "ok  " : "FAIL"} ${name}${cond ? "" : "  -> " + detail}`); };
+const office = (...args) => JSON.parse(execFileSync(OFFICE_PY, [path.join(HERE, "office.py"), String(OFFICE), ...args.map(String)], { env, timeout: 90000 }).toString() || "null");
+const run = (cmd, args, extra = {}) => { const p = spawn(cmd, args, { env: { ...env, ...extra }, cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] }); started.push(p); return p; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  run(PY, ["-m", "m2p_helper", "serve", "--http", "--port", String(PORT), "--workers", "1"]);
+  // what `m2p setup` does, with this helper's address
+  const made = execFileSync(PY, ["-c", `
+import os, m2p_presets
+from pathlib import Path
+from m2p_helper import oxt
+from m2p_helper.server import token
+out = oxt.build(Path(os.environ["M2P_HOME"], "manim2pptx.oxt"), "${BASE}", token(), "", {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()})
+tool = oxt.unopkg()
+print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toString().trim();
+  ok("the extension installs", /^\d+\.\d+\.\d+/.test(made), made);
+  const KEY = fs.readFileSync(path.join(env.M2P_HOME, "token"), "utf8").trim();
+
+  // Chrome as the extension finds it: it writes down the address instead of opening a window
+  const bin = path.join(tmp, "bin"), opened = path.join(tmp, "opened");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "google-chrome"), `#!/bin/sh\necho "$@" >> ${opened}\n`, { mode: 0o755 });
+  run("soffice", [`-env:UserInstallation=file://${env.M2P_LO_PROFILE}`, "--headless", "--norestore", "--nologo", "--nofirststartwizard",
+    `--accept=socket,host=127.0.0.1,port=${OFFICE};urp;`], { PATH: `${bin}:${process.env.PATH}` });
+  const deckFile = path.join(tmp, "deck.fodp");
+  fs.writeFileSync(deckFile, DECK);
+  office("open", `file://${deckFile}`);
+
+  office("menu", "p_vector_addition");
+  for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await wait(100);
+  const args = fs.readFileSync(opened, "utf8").trim();
+  ok("the menu opens the panel in a window of its own", args.startsWith(`--app=${BASE}/addin/taskpane.html?impress=1&t=`) && args.includes(" --window-size"), args);
+  ok("without the key on its command line", !args.includes(KEY));
+
+  const browser = await puppeteer.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-gpu"] });
+  try {
+    const page = await browser.newPage(), errors = [];
+    await page.setViewport({ width: 460, height: 900 });
+    await page.setRequestInterception(true);
+    page.on("request", (r) => (r.url().startsWith("https://appsforoffice.microsoft.com/") ? r.respond({ status: 200, contentType: "text/javascript", body: "" }) : r.continue()));
+    page.on("pageerror", (e) => errors.push(e.message));
+    const shot = async (n) => SHOTS && page.screenshot({ path: path.join(SHOTS, `impress_${n}.png`) });
+    const notice = () => page.$eval("#notice", (e) => (e.classList.contains("hidden") ? "" : e.textContent));
+    const until = (fn, ...a) => page.waitForFunction(fn, { timeout: 60000 }, ...a).catch(async (e) => { await shot("failed"); throw new Error(`${e.message}; the panel says: ${await notice()}`); });
+    const idle = () => until(() => !App.busy);
+    await page.goto(args.split(" ")[0].slice(6));
+    await until(() => App.view === "form" && App.preset && App.preset.id === "vector_addition");
+    ok("the panel opens on what was chosen in the menu", true);
+    ok("it knows it is next to Impress", await page.evaluate(() => PPT.app === "Impress" && !App.studio && document.querySelector("#btn-insert").textContent === "Insert slides"));
+    await shot("form");
+
+    office("go", 0);
+    await idle();
+    await page.click("#btn-insert");
+    await until(() => /Inserted/.test(document.querySelector("#notice").textContent) || App.view === "none");
+    let st = office("state");
+    const n = st.slides.length - 2;
+    ok("Insert puts the slides after the one in view", n === 7 && st.slides[0].texts[0] === "First" && st.slides.at(-1).texts[0] === "Second" &&
+       st.slides.slice(1, -1).every((s) => s.tags > 5) && st.at === 1, JSON.stringify(st).slice(0, 400));
+    ok("with their effects", st.slides.slice(2, -1).every((s) => s.effects > 5), JSON.stringify(st.slides.map((s) => s.effects)));
+    ok("and leaves no hidden presentation open", st.documents === 1, st.documents);
+
+    // live code follows the slide in view, and updates it in place
+    office("menu", "showSlide");
+    await until(() => App.view === "slide");
+    office("go", 3);
+    await until(() => /slide 3 of 7/.test(document.querySelector("#slide-where").textContent));
+    ok("Live code shows the slide in view", /from the Vector addition preset/.test(await page.$eval("#slide-where", (e) => e.textContent)));
+    await shot("live");
+    const v = await page.evaluate(() => App.ed.values.get());
+    await page.evaluate((t) => { const ta = document.querySelector("#slide-values"); ta.value = t; ta.dispatchEvent(new Event("input", { bubbles: true })); }, v.replace(/'u': \[[^\]]*\]/, "'u': [1.0, 2.0]"));
+    const uid = await page.evaluate(() => App.sv.uid);
+    await until(() => !document.querySelector("#slide-update").disabled);
+    await page.click("#slide-update");
+    await until((u) => App.sv.uid && App.sv.uid !== u && !App.busy, uid);
+    st = office("state");
+    ok("an update replaces its slides in place", st.slides.length === n + 2 && st.slides[0].texts[0] === "First" && st.slides.at(-1).texts[0] === "Second", JSON.stringify(st.slides.map((s) => s.shapes)));
+    ok("and stays on the slide you were on", st.at === 3, st.at);
+
+    // what you added is not lost without asking
+    office("write", 2, "My own remark");
+    office("menu", "rerenderSelected");
+    await until(() => !document.querySelector("#ask").classList.contains("hidden"));
+    const asked = await page.$eval("#ask-body", (e) => e.textContent);
+    ok("a rebuild asks before it deletes what you added", /shapes, text or pictures you added \(slide 3\)/.test(asked), asked);
+    await shot("ask");
+    await page.evaluate(() => [...document.querySelectorAll("#ask-buttons button")].find((b) => b.textContent === "Cancel").click());
+    await idle();
+    ok("Cancel changes nothing", office("state").slides.length === n + 2);
+
+    // the deck list, after saving and opening the presentation again
+    office("save", `file://${tmp}/saved.odp`, "reopen");
+    const turn = await page.evaluate(() => App.deckTurn);
+    office("menu", "showDeck");
+    await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length === 1, turn);
+    const row = await page.$eval("#deck-list", (e) => e.textContent);
+    ok("a saved presentation keeps its animations editable", /slides 2–8/.test(row) && !/deleted or moved/.test(row), row);
+    await shot("deck");
+    await page.evaluate(() => [...document.querySelectorAll("#deck-list button")].find((b) => b.textContent === "Delete").click());
+    await until(() => !document.querySelector("#ask").classList.contains("hidden"));
+    await page.evaluate(() => [...document.querySelectorAll("#ask-buttons button")].find((b) => b.textContent === "Delete").click());
+    await until(() => /No Manim animations/.test(document.querySelector("#deck-sub").textContent));
+    st = office("state");
+    ok("Delete removes its slides only", st.slides.length === 2, st.slides.length);
+
+    // your own code, then one of its slides duplicated: Impress drops a duplicated slide's tags
+    office("go", 0);
+    office("menu", "showCode");
+    await until(() => App.view === "code");
+    await page.evaluate(() => { const t = document.querySelector("#code-editor"); t.value = "from manim import *\nclass One(Scene):\n    def construct(self):\n        self.play(FadeIn(Square()))\n"; t.dispatchEvent(new Event("input", { bubbles: true })); });
+    await page.click("#code-insert");
+    await until(() => /Inserted 2 slides/.test(document.querySelector("#notice").textContent));
+    office("duplicate", 2);
+    const t2 = await page.evaluate(() => App.deckTurn);
+    office("menu", "showDeck");
+    await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length > 0, t2);
+    st = office("state");
+    ok("your own scene goes in from code", st.slides.length === 5 && st.slides[2].effects > 3, JSON.stringify(st.slides));
+    ok("a duplicated slide knows where it came from", st.slides[3].tags > 5, JSON.stringify(st.slides.map((s) => s.tags)));
+
+    // the presentation's look
+    ok("the look of the presentation is read by itself", await page.evaluate(() => App.deckTheme.background === "#102030"));
+    office("menu", "matchTheme");
+    await until(() => /Theme read/.test(document.querySelector("#notice").textContent));
+    const t = await page.evaluate(() => ({ ...App.deckTheme, slide: App.slide }));
+    ok("Match deck theme reads its colours, fonts and size", t.background === "#102030" && t.text === "#FFEEDD" && t.font === "DejaVu Serif" && Math.abs(t.slide.w - 10080000) < 1000,
+       JSON.stringify(t));
+    ok("no JavaScript errors", !errors.length, errors.join(" | "));
+    if (process.env.KEEP) { console.log(await notice()); await wait(1e9); }
+  } finally { await browser.close(); }
+}
+
+const DECK = `<?xml version="1.0"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation">
+<office:styles><style:style style:name="M-title" style:family="presentation"><style:text-properties fo:color="#ffeedd" fo:font-family="DejaVu Sans"/></style:style>
+<style:style style:name="M-outline1" style:family="presentation"><style:text-properties fo:color="#ffeedd" fo:font-family="DejaVu Serif"/></style:style></office:styles>
+<office:automatic-styles><style:page-layout style:name="P"><style:page-layout-properties fo:margin="0cm" fo:page-width="28cm" fo:page-height="15.75cm" style:print-orientation="landscape"/></style:page-layout>
+<style:style style:name="D" style:family="drawing-page"><style:drawing-page-properties draw:fill="solid" draw:fill-color="#102030"/></style:style></office:automatic-styles>
+<office:master-styles><style:master-page style:name="M" style:page-layout-name="P" draw:style-name="D"/></office:master-styles>
+<office:body><office:presentation>${["First", "Second"].map((t) => `<draw:page draw:name="${t}" draw:master-page-name="M"><draw:frame svg:x="2cm" svg:y="2cm" svg:width="10cm" svg:height="2cm"><draw:text-box><text:p>${t}</text:p></draw:text-box></draw:frame></draw:page>`).join("")}</office:presentation></office:body></office:document>`;
+
+const stop = () => { started.forEach((p) => p.kill()); try { execFileSync("pkill", ["-9", "-f", env.M2P_LO_PROFILE]); } catch (e) { /* none left */ } fs.rmSync(tmp, { recursive: true, force: true }); };
+main().catch((e) => { console.error(e); results.push(false); }).finally(() => {
+  stop();
+  console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
+  process.exit(results.every(Boolean) ? 0 : 1);
+});

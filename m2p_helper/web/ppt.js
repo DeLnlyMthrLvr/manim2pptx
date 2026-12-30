@@ -5,7 +5,84 @@
  * degrades gracefully: inPowerPoint() is false and the UI offers downloads instead. */
 "use strict";
 
-const PPT = (() => {
+/** Which slides make up which animation: the same for every app. */
+const Animations = (() => {
+  // Small tags, read whenever the panel follows the selection. The large ones (code, helper modules, data
+  // files: megabytes with pictures) are read only for the animation being edited or re-rendered (heavy()).
+  const LIGHT = ["M2P_SCENE_UID", "M2P_INDEX", "M2P_SLIDE_COUNT", "M2P_LINE", "M2P_PLAY", "M2P_KIND", "M2P_PRESET", "M2P_NAME",
+                 "M2P_VALUES", "M2P_PARAMS", "M2P_THEME", "M2P_OPTIONS", "M2P_SCENE", "M2P_ENGINE", "M2P_VERSION"];
+  const HEAVY = ["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"];
+
+  /** One at a time: a check of the deck must never see (or tag) a replacement that is only half done. */
+  let last = Promise.resolve();
+  const inTurn = (fn) => (...args) => { const r = last.then(() => fn(...args)); last = r.catch(() => {}); return r; };
+
+  /** Sort slides into animations: tagged = [{uid, index: M2P_INDEX, at: place in the deck}] in deck order. An
+   *  animation copied elsewhere in the deck has the same uid, so its first slide coming round again starts a
+   *  new one; a lone copy of one slide is yours, and belongs to none. */
+  function group(tagged) {
+    const groups = [], current = new Map();
+    for (const t of tagged) {
+      let g = current.get(t.uid);
+      if (!g || (t.index === 0 && g.slides.length > 1 && g.seen.has(0))) {
+        g = { uid: t.uid, copy: !!g, slides: [], seen: new Set() };
+        current.set(t.uid, g);
+        groups.push(g);
+      }
+      if (g.seen.has(t.index)) continue;
+      g.seen.add(t.index);
+      g.slides.push(t.at);
+    }
+    return groups;
+  }
+  /** The uid of a copied animation: always the same for the same copy, so two readers agree. */
+  function copyUid(uid, slideId) {
+    let h = 0x811c9dc5;
+    for (const c of `${uid}/${slideId}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+    return h.toString(16).padStart(8, "0") + uid.slice(0, 4);
+  }
+
+  /** The animations among a presentation's slides ([{id, tags}] in order; tags: null for none of ours), in deck
+   *  order. A copied animation gets its own uid, so that rebuilding one leaves the other alone:
+   *  `retag(at, uid)` stores it on the slide. */
+  function find(slides, retag) {
+    const tagged = slides.flatMap(({ tags: t }, at) => (t && t.M2P_SCENE_UID ? [{ uid: t.M2P_SCENE_UID, index: Number(t.M2P_INDEX) || 0, at }] : []));
+    return group(tagged).map((g) => {
+      const sc = { uid: g.uid, slides: [], meta: null, metaId: null };
+      if (g.copy) {
+        sc.uid = copyUid(g.uid, slides[g.slides[0]].id);
+        g.slides.forEach((at) => retag(at, sc.uid));
+      }
+      for (const index of g.slides) {
+        const { id, tags } = slides[index];
+        // line of the code behind it; play: which play() made it (to find the line for slides made before lines)
+        sc.slides.push({ id, index, line: Number(tags.M2P_LINE) || 0, play: tags.M2P_PLAY === undefined ? -1 : Number(tags.M2P_PLAY) });
+        if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = id; }
+      }
+      return sc;
+    }).filter((sc) => sc.meta).map(describe);
+  }
+
+  function describe(sc) {
+    const m = sc.meta;
+    const parse = (s, d) => { // tags may come from anywhere: only a plain object is taken
+      try { const v = s ? JSON.parse(s) : d; return v && typeof v === "object" && !Array.isArray(v) ? v : d; } catch (e) { return d; }
+    };
+    return {
+      uid: sc.uid, slides: sc.slides, metaId: sc.metaId, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
+      kind: m.M2P_KIND || (m.M2P_PRESET ? "preset" : "code"), preset: m.M2P_PRESET || null,
+      name: m.M2P_NAME || m.M2P_SCENE || "Animation", values: parse(m.M2P_VALUES || m.M2P_PARAMS, {}),
+      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}),
+      scene: m.M2P_SCENE || "", engine: m.M2P_ENGINE || m.M2P_VERSION || "",
+      complete: sc.slides.length === Number(m.M2P_SLIDE_COUNT || sc.slides.length),
+    };
+  }
+
+  return { LIGHT, HEAVY, inTurn, find };
+})();
+
+let PPT = (() => {
+  const { LIGHT, HEAVY, inTurn } = Animations;
   let host = null;
   let api15 = false;
 
@@ -75,41 +152,6 @@ const PPT = (() => {
     });
   }
 
-  // Small tags, read whenever the panel follows the selection. The large ones (code, helper modules, data
-  // files: megabytes with pictures) are read only for the animation being edited or re-rendered (heavy()).
-  const LIGHT = ["M2P_SCENE_UID", "M2P_INDEX", "M2P_SLIDE_COUNT", "M2P_LINE", "M2P_PLAY", "M2P_KIND", "M2P_PRESET", "M2P_NAME",
-                 "M2P_VALUES", "M2P_PARAMS", "M2P_THEME", "M2P_OPTIONS", "M2P_SCENE", "M2P_ENGINE", "M2P_VERSION"];
-  const HEAVY = ["M2P_SOURCE_GZ_B64", "M2P_DEPS_GZ_B64", "M2P_FILES_GZ_B64"];
-
-  /** One at a time: a check of the deck must never see (or tag) a replacement that is only half done. */
-  let last = Promise.resolve();
-  const inTurn = (fn) => (...args) => { const r = last.then(() => fn(...args)); last = r.catch(() => {}); return r; };
-
-  /** Sort slides into animations: tagged = [{uid, index: M2P_INDEX, at: place in the deck}] in deck order. An
-   *  animation copied elsewhere in the deck has the same uid, so its first slide coming round again starts a
-   *  new one; a lone copy of one slide is yours, and belongs to none. */
-  function group(tagged) {
-    const groups = [], current = new Map();
-    for (const t of tagged) {
-      let g = current.get(t.uid);
-      if (!g || (t.index === 0 && g.slides.length > 1 && g.seen.has(0))) {
-        g = { uid: t.uid, copy: !!g, slides: [], seen: new Set() };
-        current.set(t.uid, g);
-        groups.push(g);
-      }
-      if (g.seen.has(t.index)) continue;
-      g.seen.add(t.index);
-      g.slides.push(t.at);
-    }
-    return groups;
-  }
-  /** The uid of a copied animation: always the same for the same copy, so two readers agree. */
-  function copyUid(uid, slideId) {
-    let h = 0x811c9dc5;
-    for (const c of `${uid}/${slideId}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
-    return h.toString(16).padStart(8, "0") + uid.slice(0, 4);
-  }
-
   /** Every manim2pptx animation in the deck, in deck order. A copied animation gets its own uid here, so that
    *  rebuilding one leaves the other alone. */
   const scenes = inTurn(async () => {
@@ -128,23 +170,10 @@ const PPT = (() => {
       });
       await ctx.sync();
       const read = wanted.map((w) => w && Object.fromEntries(Object.entries(w).filter(([, t]) => !t.isNullObject).map(([k, t]) => [k, t.value])));
-      const tagged = read.flatMap((t, at) => (t ? [{ uid: t.M2P_SCENE_UID, index: Number(t.M2P_INDEX) || 0, at }] : []));
-      const found = group(tagged).map((g) => {
-        const sc = { uid: g.uid, slides: [], meta: null, metaId: null };
-        if (g.copy) {
-          sc.uid = copyUid(g.uid, slides.items[g.slides[0]].id);
-          g.slides.forEach((at) => slides.items[at].tags.add("M2P_SCENE_UID", sc.uid));
-        }
-        for (const index of g.slides) {
-          const tags = read[index], id = slides.items[index].id;
-          // line of the code behind it; play: which play() made it (to find the line for slides made before lines)
-          sc.slides.push({ id, index, line: Number(tags.M2P_LINE) || 0, play: tags.M2P_PLAY === undefined ? -1 : Number(tags.M2P_PLAY) });
-          if (tags.M2P_INDEX === "0" || tags.M2P_SLIDE_COUNT) { sc.meta = tags; sc.metaId = id; }
-        }
-        return sc;
-      });
+      const found = Animations.find(read.map((tags, at) => ({ id: slides.items[at].id, tags })),
+        (at, uid) => slides.items[at].tags.add("M2P_SCENE_UID", uid));
       await ctx.sync();
-      return found.filter((s) => s.meta).map(describe);
+      return found;
     });
   });
 
@@ -164,21 +193,6 @@ const PPT = (() => {
       await ctx.sync();
       return Object.fromEntries(Object.entries(items).map(([k, t]) => [k, t.isNullObject ? "" : t.value]));
     });
-  }
-
-  function describe(sc) {
-    const m = sc.meta;
-    const parse = (s, d) => { // tags may come from anywhere: only a plain object is taken
-      try { const v = s ? JSON.parse(s) : d; return v && typeof v === "object" && !Array.isArray(v) ? v : d; } catch (e) { return d; }
-    };
-    return {
-      uid: sc.uid, slides: sc.slides, metaId: sc.metaId, first: sc.slides[0].index + 1, last: sc.slides[sc.slides.length - 1].index + 1,
-      kind: m.M2P_KIND || (m.M2P_PRESET ? "preset" : "code"), preset: m.M2P_PRESET || null,
-      name: m.M2P_NAME || m.M2P_SCENE || "Animation", values: parse(m.M2P_VALUES || m.M2P_PARAMS, {}),
-      theme: parse(m.M2P_THEME, {}), options: parse(m.M2P_OPTIONS, {}),
-      scene: m.M2P_SCENE || "", engine: m.M2P_ENGINE || m.M2P_VERSION || "",
-      complete: sc.slides.length === Number(m.M2P_SLIDE_COUNT || sc.slides.length),
-    };
   }
 
   /** Scene that contains the (first) selected slide, or null. */
@@ -368,7 +382,48 @@ const PPT = (() => {
     });
   }
 
-  return { ready, inPowerPoint, supported, fileBase64, fileBytes, docSettings, selectedSlideIds, scenes, heavy, selectedScene,
-           setTags, selectedScenes, onSelectionChanged, insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64,
-           slideIds, syncFooter };
+  /** The presentation's name; "" while it isn't saved. */
+  function title() {
+    try { return decodeURIComponent((Office.context.document.url || "").split(/[\\/]/).pop().replace(/\.pptx?$/i, "")); } catch (e) { return ""; }
+  }
+  /** Its theme and slide size: {theme, slide}. */
+  const theme = async () => API.theme(await fileBase64());
+  const slideSize = async () => (await theme()).slide;
+
+  /** Office's own light or dark theme; null if it doesn't say. */
+  function isDark() {
+    try {
+      const t = Office.context.officeTheme;
+      if (typeof t.isDarkTheme === "boolean") return t.isDarkTheme;
+      return t.bodyBackgroundColor ? isDarkColor(t.bodyBackgroundColor) : null;
+    } catch (e) { return null; }
+  }
+  function onThemeChanged(cb) {
+    try { Office.context.document.addHandlerAsync(Office.EventType.OfficeThemeChanged, cb, () => {}); } catch (e) { /* not in this PowerPoint */ }
+  }
+
+  /** The Manim tab's buttons: names = every command, run(name) does it. */
+  function onCommands(run, names) {
+    if (typeof Office === "undefined" || !Office.actions || !Office.actions.associate) return;
+    names.forEach((name) => {
+      try {
+        Office.actions.associate(name, async (event) => {
+          try { if (Office.addin && Office.addin.showAsTaskpane) await Office.addin.showAsTaskpane(); await run(name); }
+          finally { if (event && event.completed) event.completed(); }
+        });
+      } catch (e) { /* duplicate */ }
+    });
+  }
+
+  /** A finished job's slides, as insert() and replace() take them. */
+  const fetchSlides = async (job) => { const { pptx_b64, report } = await API.pptx(job.id); return { slides: pptx_b64, report }; };
+  /** The same with what you added to the animation's present slides, and what of it can't be kept (keep.py). */
+  async function additions(job, sc) {
+    const got = await API.keep(job.id, sc.uid, sc.slides.map((s) => s.index), await fileBytes());
+    return { ...got, slides: got.pptx_b64 };
+  }
+
+  return { app: "PowerPoint", onSwitched: () => {}, ready, inPowerPoint, supported, title, theme, slideSize, isDark, onThemeChanged, onCommands, docSettings,
+           selectedSlideIds, scenes, heavy, selectedScene, setTags, selectedScenes, onSelectionChanged, fetchSlides, additions,
+           insert, replace, deleteScene, selectSlides, removeMetadata, bytesToB64, slideIds, syncFooter };
 })();

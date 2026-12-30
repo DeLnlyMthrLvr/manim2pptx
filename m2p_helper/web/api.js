@@ -1,10 +1,20 @@
 /* manim2pptx: talking to the local helper. The page is served by the helper itself, so calls are
- * same-origin. The helper's key comes in this page's address (?k=), from the add-in's manifest or
- * `m2p open`; the helper never writes it into a page, since anyone on this computer can fetch those. */
+ * same-origin. The helper's key comes in this page's address (?k=), from the add-in's manifest; next to
+ * Impress and with `m2p open`, a ticket comes there (?t=) that is exchanged for the key once. The helper never
+ * writes the key into a page, since anyone on this computer can fetch those. */
 "use strict";
 
 const API = (() => {
-  const token = new URLSearchParams(location.search).get("k") || "";
+  const page = new URLSearchParams(location.search);
+  let token = page.get("k") || "";
+  const keyed = page.get("t") ? exchange(page.get("t")) : null; // calls wait for it
+  async function exchange(ticket) {
+    try { token = sessionStorage.getItem("m2p.key") || ""; } catch (e) { /* no storage: a reload needs a new ticket */ }
+    const res = await fetch("/api/key", { method: "POST", body: JSON.stringify({ ticket }), headers: { "Content-Type": "application/json" } }).catch(() => null);
+    if (!res || !res.ok) return; // a reload: the ticket is used up, and the key is the one from before
+    token = (await res.json()).key;
+    try { sessionStorage.setItem("m2p.key", token); } catch (e) { /* as above */ }
+  }
   const base = () => "";
 
   class HelperError extends Error {
@@ -13,6 +23,7 @@ const API = (() => {
 
   /** One call to the helper: `body` is sent as JSON, or as it is when it is bytes (a presentation). */
   async function call(method, path, body, { timeout = 30000 } = {}) {
+    if (keyed) await keyed;
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), timeout);
     let res;
@@ -24,7 +35,7 @@ const API = (() => {
       });
     } catch (e) {
       throw new HelperError(e.name === "AbortError" ? "The helper did not answer in time." :
-        "Cannot reach the helper. Is it running? Start it with: m2p start", { offline: true });
+        "Cannot reach the helper. Is it running? Start it with: m2p restart", { offline: true });
     } finally { clearTimeout(t); }
     let data = {};
     try { data = await res.json(); } catch (e) { /* empty body */ }
@@ -34,6 +45,10 @@ const API = (() => {
 
   /** Start a job and resolve with its finished state; onProgress(job) is called while it runs. */
   async function run(spec, onProgress, { signal } = {}) {
+    if (PPT.app === "Impress") { // made for Impress, at the size its slides have now
+      const { w, h } = await PPT.slideSize();
+      spec = { ...spec, options: { ...spec.options, app: "impress", slide_w: w, slide_h: h } };
+    }
     // a big animation sends its code, helpers and pictures: allow time for that, not just for the answer
     const size = (spec.source || "").length + JSON.stringify(spec.files || {}).length + JSON.stringify(spec.deps || {}).length;
     let job = await call("POST", "/api/jobs", spec, { timeout: 30000 + size / 50 });
@@ -84,6 +99,5 @@ const API = (() => {
     trusted: (source, deps) => call("POST", "/api/trust", { source, deps: deps || {} }),
     liveFile: (file, deps = []) => call("GET", `/api/live/file?file=${encodeURIComponent(file)}&deps=${encodeURIComponent(deps.join(","))}`),
     savePreset: (name, source) => call("POST", "/api/user-presets", { name, source }),
-    hasToken: () => !!token,
   };
 })();

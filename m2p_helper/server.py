@@ -23,6 +23,7 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import ssl
 import sys
 import tempfile
@@ -34,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .bridge import Bridge, BridgeError
 from .install import describe as install_describe
 from .install import info as install_info
 from .live import Live, vscode_running
@@ -101,6 +103,8 @@ class Helper:
         self.trust = TrustStore(CONF / "trusted.json")
         self.palettes = Palettes(CONF / "palettes.json")
         self.jobs.on_done = self._trust_output
+        self.bridge = Bridge()  # to the extension in LibreOffice Impress
+        self.tickets: dict[str, float] = {}  # one-time stand-ins for the key, with the time they expire
 
         self.install = install_info()  # which copy runs, and whether `git pull` reaches it
         self.origins = {f"{scheme}://localhost:{port}", f"{scheme}://127.0.0.1:{port}"} | set(
@@ -115,6 +119,16 @@ class Helper:
         spec, res = job.spec, job.result or {}
         if spec.get("kind") == "code" and self.trust.trusted(spec.get("source", ""), spec.get("deps")):
             self.trust.add(spec["source"], res.get("deps") or {})
+
+    def ticket(self) -> str:
+        """Opens the panel in a browser once, within a minute. A browser's address is on its command line, where
+        other users of this computer can see it, so the key itself doesn't go there."""
+        t = secrets.token_urlsafe(24)
+        self.tickets[t] = time.time() + 60
+        return t
+
+    def redeem(self, ticket: str) -> str | None:
+        return self.token if time.time() < self.tickets.pop(ticket, 0) else None
 
     def catalog(self) -> dict:
         items = self.presets.catalog()
@@ -223,6 +237,11 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, AttributeError, TypeError):
             return None
 
+    def _there(self) -> bool:
+        """Is the other end still connected? While it waits for an answer it sends nothing, so anything to read
+        is the end of the connection."""
+        return not select.select([self.connection], [], [], 0)[0]
+
     def _authorized(self) -> bool:
         return secrets.compare_digest(self.headers.get("X-M2P-Token", ""), self.H.token)
 
@@ -280,6 +299,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urlparse(self.path).path
+        if p == "/api/key":  # the one call without the key: it brings a ticket instead
+            if not self._guard(False):
+                return None
+            try:
+                key = self.H.redeem(str(self._body().get("ticket", "")))
+            except ValueError as e:
+                return self._err(400, str(e))
+            return self._json(200, {"key": key}) if key else self._err(401, "this ticket was used or has expired")
         if not p.startswith("/api/") or not self._guard(True):
             if not p.startswith("/api/"):
                 self._err(404, "not found")
@@ -386,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {**state, "editor": H.live.editor_open(f), "vscode": vscode_running()})
             except (ValueError, OSError) as e:
                 return self._err(404, str(e))
+        if p == "/api/impress/events":
+            return self._json(200, H.bridge.events(self._there))
         if p == "/api/user-presets":
             d = H.presets.USER_DIR
             files = sorted(x.name for x in d.glob("*.py")) if d.is_dir() else []
@@ -407,6 +436,30 @@ class Handler(BaseHTTPRequestHandler):
                     )
             job = H.jobs.submit(spec)
             return self._json(202, job.public())
+        if p == "/api/ticket":
+            return self._json(200, {"ticket": H.ticket()})
+        if p == "/api/impress/call":  # the panel asks Impress for something
+            args = body.get("args") if isinstance(body.get("args"), dict) else {}
+            try:
+                return self._json(200, {"result": H.bridge.call(str(body.get("op", "")), args)})
+            except BridgeError as e:
+                return self._err(409, str(e))
+        if p == "/api/impress/theme":
+            from .theme import make_theme
+
+            try:
+                got = H.bridge.call("theme", {})
+            except BridgeError as e:
+                return self._err(409, str(e))
+            slide = got.pop("slide")
+            return self._json(200, {"theme": make_theme(**got), "slide": slide})
+        if p == "/api/impress/next":  # the extension waits for work, and reports it done
+            return self._json(200, H.bridge.next(self._there))
+        if p == "/api/impress/done":
+            H.bridge.done(body.get("id"), body.get("result"), body.get("error"))
+            return self._json(200, {})
+        if p == "/api/impress/command":  # a choice from its menu
+            return self._json(200, {"panel": H.bridge.command(str(body.get("command", ""))), "ticket": H.ticket()})
         if p == "/api/palettes":  # your own palettes, the whole list
             return self._json(200, {"custom": H.palettes.save(body.get("custom"))})
         if p == "/api/trust":  # has this code been allowed to run here? (asks nothing, runs nothing)

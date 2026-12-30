@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Manim for PowerPoint</title>
+  <title>Manim</title>
   <link rel="stylesheet" href="app.css">
   <script type="application/json" id="m2p-commands">%%M2P_COMMANDS%%</script>
   <!-- Office.js; outside Office (the browser studio) it loads harmlessly and reports no host -->
@@ -210,7 +210,7 @@
       <div class="field"><label for="set-font">Slide titles and footer</label>
         <select id="set-font"></select>
         <input id="set-font-other" type="text" class="hidden" placeholder="Font name" maxlength="80">
-        <div class="help">Maths and labels keep LaTeX's font. If a computer lacks the font, PowerPoint substitutes one.</div></div>
+        <div class="help">Maths and labels keep LaTeX's font. If a computer lacks the font, the presentation substitutes one.</div></div>
       <h3>Defaults</h3>
       <div class="field"><label for="set-preview">Live preview</label>
         <select id="set-preview"><option value="still">Final frame while editing (fast)</option><option value="off">Only when I press Play</option></select></div>
@@ -227,6 +227,7 @@
   <script src="vendor/codemirror.js"></script>
   <script src="api.js"></script>
   <script src="ppt.js"></script>
+  <script src="impress.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

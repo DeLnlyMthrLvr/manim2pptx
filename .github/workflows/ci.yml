@@ -21,7 +21,7 @@ jobs:
           # what Manim's default LaTeX template and the presets use (standalone, babel, amsmath, amssymb)
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 libcairo2-dev libpango1.0-dev \
-            pkg-config texlive-latex-extra texlive-fonts-recommended texlive-lang-english dvisvgm libreoffice-impress
+            pkg-config texlive-latex-extra texlive-fonts-recommended texlive-lang-english dvisvgm libreoffice-impress python3-uno
 
       - uses: actions/setup-python@v5
         with:
@@ -41,7 +41,7 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Side panel and VS Code extension tests
+      - name: Side panel, Impress and VS Code extension tests
         working-directory: tests/js
         env:
           CHROME: /usr/bin/google-chrome
@@ -49,3 +49,4 @@ jobs:
           npm ci
           node test_vscode_ext.cjs
           node test_addin.mjs
+          PYTHON="$(which python)" node test_impress.mjs

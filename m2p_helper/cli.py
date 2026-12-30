@@ -1,6 +1,6 @@
 """`m2p`: install, run and inspect the manim2pptx helper.
 
-m2p setup        certificate + trust, add-in registration, start at login (asks before each step)
+m2p setup        certificate + trust, PowerPoint add-in, Impress menu, start at login (asks before each step)
 m2p serve        run the helper in the foreground (what the login item runs)
 m2p status       is it running, is it trusted, is the add-in registered
 m2p restart      get the latest code if there is any, restart the helper, refresh the ribbon if it changed
@@ -30,6 +30,7 @@ from . import __version__
 CONF = Path(os.environ.get("M2P_HOME", Path.home() / ".manim2pptx"))
 CERTS = CONF / "certs"
 MANIFEST = CONF / "manifest.xml"
+EXTENSION = CONF / "manim2pptx.oxt"  # for LibreOffice Impress
 STATE = CONF / "setup.json"
 DEFAULT_PORT = 8765
 ADDIN_ID = "6f1d2a5e-3b7c-4c5e-9a3e-2f8b1c0d4e77"
@@ -92,6 +93,57 @@ def write_manifest(port: int, out: Path = MANIFEST) -> Path:
     catalog = {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()}
     xml = build_manifest(base_url(port), catalog, key=_token())
     return write_private(out, xml)  # it holds the add-in's key
+
+
+def update_impress(port: int, wait: bool) -> bool:
+    """Bring the Manim menu in LibreOffice Impress up to date, if it changed. LibreOffice must be closed for
+    that: with `wait` (a terminal), wait until it is."""
+    import hashlib
+
+    import m2p_presets
+
+    from . import oxt
+
+    tool = oxt.unopkg()
+    if tool is None:
+        return False
+    catalog = {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()}
+    ca = _read(CERTS / "ca.pem").decode()
+    made = hashlib.sha256(_read(oxt.build(EXTENSION, base_url(port), _token(), ca, catalog))).hexdigest()
+    if state().get("impress") == made and oxt.installed(tool):
+        return True
+    if oxt.running():
+        text = "The Manim menu for LibreOffice changed. Close LibreOffice"
+        if not (wait and _wait_until_closed(oxt.running, text, "LibreOffice")):
+            say("The Manim menu in LibreOffice is updated the next time you run 'm2p restart' with LibreOffice closed.")
+            return False
+    problem = oxt.install(EXTENSION, tool)
+    if problem:
+        say(f"LibreOffice could not install the Manim menu: {problem.splitlines()[0]}")
+        if OS == "linux" and "manim.py" in problem:
+            say("LibreOffice may lack its Python support: install python3-uno (Ubuntu, Debian), then 'm2p restart'.")
+        return False
+    save_state(impress=made)
+    say("LibreOffice Impress has the current Manim menu.")
+    return True
+
+
+def _wait_until_closed(running, text: str, app: str) -> bool:
+    import time
+
+    say(f"{text}. Ctrl+C to skip.")
+    try:
+        deadline = time.time() + 15 * 60
+        while running() and time.time() < deadline:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        say("\nSkipped.")
+        return False
+    if running():
+        say(f"{app} is still open: close it and run 'm2p restart' again.")
+        return False
+    time.sleep(1.5)  # let it finish writing its files
+    return True
 
 
 def trust_ca(ca: Path) -> bool:
@@ -270,13 +322,20 @@ def remove_autostart():
 
 
 def ping(port: int) -> dict | None:
+    return call_helper(port, "/api/health")
+
+
+def call_helper(port: int, path: str, body: dict | None = None) -> dict | None:
+    """The running helper's answer; None if it isn't running."""
     ctx = ssl.create_default_context()
     ca = CERTS / "ca.pem"
     if ca.exists():
         ctx.load_verify_locations(ca)
-    for url, c in ((f"https://localhost:{port}/api/health", ctx), (f"http://localhost:{port}/api/health", None)):
+    for url, c in ((f"https://localhost:{port}{path}", ctx), (f"http://localhost:{port}{path}", None)):
         try:
-            req = urllib.request.Request(url, headers={"X-M2P-Token": _token(), "Origin": url.rsplit("/api", 1)[0]})
+            headers = {"X-M2P-Token": _token(), "Origin": url.rsplit("/api", 1)[0], "Content-Type": "application/json"}
+            data = None if body is None else json.dumps(body).encode()
+            req = urllib.request.Request(url, data=data, headers=headers)
             with urllib.request.urlopen(req, timeout=3, context=c) as r:
                 return json.loads(r.read())
         except Exception:  # noqa: BLE001
@@ -305,7 +364,7 @@ def check_toolchain() -> list[str]:
 
 # ----------------------------------------------------------------------------------------------- commands
 def cmd_setup(a):
-    from . import certs
+    from . import certs, oxt
 
     say(f"manim2pptx helper {__version__} setup ({OS}). Settings and certificates live in {CONF}.\n")
     for p in check_toolchain():
@@ -332,7 +391,9 @@ def cmd_setup(a):
 
         ribbon.refresh(manifest, CONF, say=lambda m: say("   " + m))  # a tab from an older install would linger
     say("   PowerPoint on the web: Home > Add-ins > More Settings > Upload My Add-in, then pick the manifest above.")
-    say("\n3. Start at login, so the Manim tab works whenever PowerPoint is open.")
+    if oxt.unopkg() and ask("\n   LibreOffice is installed. Add the Manim menu to Impress?", a.yes):
+        update_impress(port, wait=not a.yes and sys.stdin.isatty())
+    say("\n3. Start at login, so Manim works whenever PowerPoint or Impress is open.")
     if ask("   Start the helper automatically at login (and now)?", a.yes):
         ok = install_autostart()
         save_state(autostart=True)
@@ -342,7 +403,7 @@ def cmd_setup(a):
 
     vscode_ext.install(CONF, say=lambda m: say("   " + m))
     say(
-        "\nAll set. Open PowerPoint and look for the Manim tab. 'm2p status' checks everything; "
+        "\nAll set. Open PowerPoint and look for the Manim tab, or Impress and its Manim menu. 'm2p status' checks everything; "
         "'m2p uninstall' undoes it."
     )
 
@@ -410,8 +471,6 @@ def _refresh_ribbon(manifest: Path, wait: bool):
     """If the Manim tab changed, clear PowerPoint's add-in cache so it shows the new one. That needs PowerPoint
     closed: with `wait` (a terminal), wait for you to quit it, refresh, and open it again. A terminal also has
     the permission macOS asks for, which the background helper may lack."""
-    import time
-
     from . import ribbon
 
     if OS not in ("mac", "windows") or not ribbon.changed(manifest, CONF):
@@ -421,18 +480,9 @@ def _refresh_ribbon(manifest: Path, wait: bool):
         if not wait:
             say("The Manim tab changed: quit PowerPoint and reopen it, and the helper refreshes it in between.")
             return
-        say("The Manim tab changed. Quit PowerPoint (Cmd+Q on a Mac); it reopens with the new tab. Ctrl+C to skip.")
-        try:
-            deadline = time.time() + 15 * 60
-            while ribbon.powerpoint_running() and time.time() < deadline:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            say("\nSkipped: quit PowerPoint and reopen it later, and the helper refreshes the tab in between.")
-            return
-        if ribbon.powerpoint_running():
-            say("PowerPoint is still open: quit it and run 'm2p restart' again.")
-            return
-        time.sleep(1.5)  # let it finish writing its cache
+        text = "The Manim tab changed. Quit PowerPoint (Cmd+Q on a Mac); it reopens with the new tab"
+        if not _wait_until_closed(ribbon.powerpoint_running, text, "PowerPoint"):
+            return  # the helper refreshes the tab when PowerPoint closes
     if ribbon.refresh(manifest, CONF, say=say) and was_open:
         _open_powerpoint()
 
@@ -475,6 +525,16 @@ def cmd_restart(a):
         say("Helper restarted: " + (out.stdout.strip() or "running"))
     if s.get("registered"):
         _refresh_ribbon(manifest, wait=sys.stdin.isatty())
+    from . import oxt
+
+    terminal = sys.stdin.isatty()
+    if "impress" not in s and terminal and oxt.unopkg():  # asked once, in installations from before 1.3
+        if ask("LibreOffice is installed. Add the Manim menu to Impress?", False):
+            s["impress"] = True
+        else:
+            save_state(impress=False)
+    if s.get("impress"):
+        update_impress(port, wait=terminal)
 
 
 def _vscode_ext_row() -> str:
@@ -501,7 +561,7 @@ def cmd_ribbon(a):
 
 
 def cmd_status(a):
-    from . import certs
+    from . import certs, oxt
 
     s = state()
     port = s.get("port", a.port)
@@ -510,6 +570,8 @@ def cmd_status(a):
     from . import install
 
     i = install.info()
+    tool = oxt.unopkg()
+    menu = oxt.installed(tool) if tool else None
     rows = [
         ("code", install.describe(i)),
         (
@@ -527,6 +589,7 @@ def cmd_status(a):
             if s.get("registered")
             else ("upload the manifest (web)" if OS == "linux" else "not registered"),
         ),
+        ("impress menu", f"installed ({menu})" if menu else "not installed" if tool else "no LibreOffice here"),
         ("start at login", "yes" if autostart_paths().exists() else "no"),
         ("manifest", str(MANIFEST) if MANIFEST.exists() else "missing"),
         ("library", f"{CONF / 'lib'} (helper modules your code imports)"),
@@ -554,14 +617,23 @@ def cmd_manifest(a):
 def cmd_open(a):
     import webbrowser
 
-    webbrowser.open(f"{base_url(state().get('port', a.port))}/addin/taskpane.html?studio=1&k={_token()}")
+    port = state().get("port", a.port)
+    got = call_helper(port, "/api/ticket", {})
+    if got is None:
+        say("The helper is not running: start it with 'm2p restart' (or 'm2p serve', which shows what is wrong).")
+        return
+    webbrowser.open(f"{base_url(port)}/addin/taskpane.html?studio=1&t={got['ticket']}")
 
 
 def cmd_uninstall(a):
     if not ask("Remove the login item, the add-in registration and the trusted certificate?", a.yes):
         return
+    from . import oxt
+
     remove_autostart()
     unregister_addin()
+    if state().get("impress") and oxt.unopkg():
+        oxt.remove(oxt.unopkg())
     if (CERTS / "ca.pem").exists():
         untrust_ca(CERTS / "ca.pem")
     if ask(f"Also delete {CONF} (certificates, settings, your saved presets)?", False):

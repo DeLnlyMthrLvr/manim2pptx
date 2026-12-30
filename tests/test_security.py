@@ -83,6 +83,21 @@ def test_manifest_carries_the_key():
     assert "taskpane.html?k=abc123" in xml
 
 
+def test_a_ticket_is_the_key_once(helper):
+    """A browser's address shows on its command line, so it carries a ticket, not the key."""
+    assert call("POST", "/api/ticket", {})[0] == 401  # only who has the key can make one
+    ticket = json.loads(call("POST", "/api/ticket", {}, key=helper)[1])["ticket"]
+    assert ticket != helper
+    foreign = call("POST", "/api/key", {"ticket": ticket}, headers={"Origin": "https://evil.example"})
+    assert foreign[0] == 403
+    assert json.loads(call("POST", "/api/key", {"ticket": ticket})[1]) == {"key": helper}
+    assert call("POST", "/api/key", {"ticket": ticket})[0] == 401
+    late = server.Handler.H.ticket()
+    server.Handler.H.tickets[late] = 0
+    assert call("POST", "/api/key", {"ticket": late})[0] == 401
+    assert call("POST", "/api/impress/call", {"op": "deck"})[0] == 401
+
+
 def test_code_runs_only_once_allowed(helper):
     spec = {"kind": "code", "source": CODE.replace("Dot()", "Dot(color=RED)"), "options": {"preview": "none"}}
     status, body, _ = call("POST", "/api/jobs", spec, key=helper)
