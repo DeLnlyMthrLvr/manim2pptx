@@ -94,6 +94,9 @@ the slides of one animation share one number.
 
 **Without PowerPoint open.** `m2p open` shows the same interface in a browser and downloads .pptx files.
 
+**LibreOffice Impress.** **Download for Impress** in that browser version saves the animation as an .odp file
+made for Impress: shapes and timed effects too, no video. Copy its slides into your presentation in the slide sorter.
+
 ![The add-in in a browser (studio mode): a preset's form on the left, a live preview on the right](docs/images/studio.jpg)
 
 ## Presets
@@ -118,7 +121,7 @@ You can add your own: a short Python class in `~/.manim2pptx/presets/` (see
 m2p status      # is everything running and trusted?
 m2p restart     # get the latest code if there is any, restart the helper, refresh the ribbon (= m2p update)
 m2p repair deck.pptx --from folder   # bring a deck made with an older version up to date
-m2p open        # the same interface in a browser; downloads .pptx files
+m2p open        # the same interface in a browser; downloads .pptx and .odp files
 m2p uninstall   # undo everything setup did
 ```
 

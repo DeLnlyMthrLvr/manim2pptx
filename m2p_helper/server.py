@@ -366,12 +366,12 @@ class Handler(BaseHTTPRequestHandler):
             if job is None:
                 return self._err(404, "unknown job (the helper may have restarted)")
             return self._json(200, job.public(with_pptx=False))
-        m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})/pptx", p)
+        m = re.fullmatch(r"/api/jobs/([0-9a-f]{12})/(pptx|odp)", p)
         if m:
-            job = H.jobs.get(m.group(1))
-            if job is None or job.state != "done" or not job.result or "pptx_b64" not in job.result:
+            job, key = H.jobs.get(m.group(1)), f"{m.group(2)}_b64"
+            if job is None or job.state != "done" or not job.result or key not in job.result:
                 return self._err(404, "no slides for this job")
-            return self._json(200, {"pptx_b64": job.result["pptx_b64"], "report": job.result.get("report")})
+            return self._json(200, {key: job.result[key], "report": job.result.get("report")})
         m = re.fullmatch(r"/api/source/([a-z0-9_]+)", p)
         if m:
             return self._json(200, {"source": preset_source(H.presets, m.group(1))})
@@ -514,7 +514,18 @@ def _clean_spec(body: dict) -> dict:
             raise ValueError("files must be {relative path: base64}, at most about 30 MB")
         spec["files"] = {str(k): str(v) for k, v in files.items()}
     opts = spec["options"]
-    allowed = {"pacing", "mode", "slide_w", "slide_h", "fps", "preview", "compile", "preview_width", "anim_width"}
+    allowed = {
+        "pacing",
+        "mode",
+        "slide_w",
+        "slide_h",
+        "fps",
+        "preview",
+        "compile",
+        "preview_width",
+        "anim_width",
+        "app",
+    }
     spec["options"] = {k: v for k, v in opts.items() if k in allowed}
     if spec["options"].get("pacing") not in (None, "click", "auto", "markers"):
         raise ValueError("pacing must be click, auto or markers")
@@ -522,6 +533,8 @@ def _clean_spec(body: dict) -> dict:
         raise ValueError("preview must be none, still or animation")
     if spec["options"].get("mode") not in (None, "auto", "morph", "flipbook"):
         raise ValueError("mode must be auto, morph or flipbook")
+    if spec["options"].get("app") not in (None, "powerpoint", "impress"):
+        raise ValueError("app must be powerpoint or impress")
     for k, lo, hi in (("fps", 1, 60), ("preview_width", 64, 2400), ("anim_width", 64, 1600)):
         v = spec["options"].get(k)
         if v is not None and not (isinstance(v, (int, float)) and lo <= v <= hi):

@@ -62,11 +62,12 @@ const API = (() => {
   }
 
   /** The finished slides; retried once, since this is the one large download. */
-  const pptx = (jobId) => call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 180000 })
-    .catch((e) => (e.status ? Promise.reject(e) : call("GET", `/api/jobs/${jobId}/pptx`, undefined, { timeout: 180000 })));
+  const slides = (jobId, type) => call("GET", `/api/jobs/${jobId}/${type}`, undefined, { timeout: 180000 })
+    .catch((e) => (e.status ? Promise.reject(e) : call("GET", `/api/jobs/${jobId}/${type}`, undefined, { timeout: 180000 })));
+  const pptx = (jobId) => slides(jobId, "pptx"), odp = (jobId) => slides(jobId, "odp");
 
   return {
-    HelperError, call, run, pptx,
+    HelperError, call, run, pptx, odp,
     health: () => call("GET", "/api/health", undefined, { timeout: 4000 }),
     presets: () => call("GET", "/api/presets"),
     palettes: () => call("GET", "/api/palettes"),

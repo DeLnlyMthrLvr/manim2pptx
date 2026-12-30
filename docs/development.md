@@ -29,7 +29,7 @@ and pull request.
 
 | Folder | What it holds |
 | --- | --- |
-| `manim2pptx/` | The compiler: recorder, DrawingML writer. Usable on its own. |
+| `manim2pptx/` | The compiler: recorder, PowerPoint writer, Impress writer (`impress.py`, `motion.py`, `odp.py`). Usable on its own. |
 | `m2p_presets/` | The preset framework (`core.py`: schema, safe expressions, theme, helpers) and one module per subject. |
 | `m2p_helper/` | The helper: server, engine, job pool, previews, theme reader, manifest, ribbon, icons, certificates, CLI. |
 | `m2p_helper/web/` | The add-in: `app.js` interface, `ppt.js` PowerPoint calls, `api.js` helper calls. |

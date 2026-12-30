@@ -222,8 +222,9 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
         preset: id                 (preset)        source, scene (code)
         values: {...}              parameter values
         theme: {...}               Theme fields (optional)
-        options: {pacing, mode, slide_w, slide_h, fps, preview: none|still|animation, compile: bool}
-    returns {"pptx_b64"?, "report", "still"?, "animation"?, "values", "lines", "timings"}"""
+        options: {pacing, mode, slide_w, slide_h, fps, preview: none|still|animation, compile: bool,
+                      app: powerpoint|impress}
+    returns {"pptx_b64" or "odp_b64" (Impress)?, "report", "still"?, "animation"?, "values", "lines", "timings"}"""
     from manim2pptx import CompileOptions, compile_scene, record_scene
     from manim2pptx.drawingml import Frame
     from manim2pptx.overlay import title_overlay
@@ -331,12 +332,6 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
 
     if do_compile:
         progress("compiling", 0.75)
-        frame = Frame(ir.frame_width, ir.frame_height, sw)
-        overlay = (
-            title_overlay(frame, title, color=th.text, muted=th.muted, accent=th.accent(1), font=th.title_font)
-            if title
-            else ""
-        )
         copts = CompileOptions(mode=opts.get("mode", "auto"), pacing=pacing, slide_width_emu=sw)
         extra = {
             "M2P_KIND": spec.get("kind", "preset"),
@@ -348,26 +343,33 @@ def _run(spec: dict, progress=lambda stage, frac=None: None) -> dict:
             extra.update({"M2P_PRESET": spec["preset"], "M2P_VALUES": json.dumps(out["values"], sort_keys=True)})
         else:
             extra.update({"M2P_VALUES": json.dumps(out["values"], sort_keys=True)})
-        pptx = work / "out.pptx"
-        rep = compile_scene(
-            ir,
-            copts,
-            str(pptx),
-            overlay_xml=overlay,
-            notes=notes,
-            auto_start=True,
-            extra_tags=extra,
-            embed_source=spec.get("kind") == "code",
-            on_play=lambda i, n: progress(f"compiling:{i + 1}/{n}", 0.75 + 0.2 * i / max(1, n)),
-        )
-        out["pptx_b64"] = base64.b64encode(pptx.read_bytes()).decode("ascii")
+        kept = {
+            "notes": notes,
+            "auto_start": True,
+            "extra_tags": extra,
+            "embed_source": spec.get("kind") == "code",
+            "on_play": lambda i, n: progress(f"compiling:{i + 1}/{n}", 0.75 + 0.2 * i / max(1, n)),
+        }
+        if opts.get("app") == "impress":
+            from manim2pptx.impress import Heading, compile_impress
+
+            made, key = work / "out.odp", "odp_b64"
+            heading = Heading(title, th.text, th.accent(1), th.title_font) if title else None
+            rep = compile_impress(ir, copts, str(made), heading, **kept)
+        else:
+            made, key = work / "out.pptx", "pptx_b64"
+            frame = Frame(ir.frame_width, ir.frame_height, sw)
+            look = {"color": th.text, "muted": th.muted, "accent": th.accent(1), "font": th.title_font}
+            overlay = title_overlay(frame, title, **look) if title else ""
+            rep = compile_scene(ir, copts, str(made), overlay_xml=overlay, **kept)
+        out[key] = base64.b64encode(made.read_bytes()).decode("ascii")
         out["report"] = {
             "slides": rep.slides,
             "shapes": rep.shapes,
             "plays": len(rep.plays),
             "strategies": [p["strategy"] for p in rep.plays],
             "warnings": list(ir.warnings),
-            "bytes": pptx.stat().st_size,
+            "bytes": made.stat().st_size,
         }
     out["timings"] = {
         "record_s": round(t_rec - t0, 2),

@@ -23,6 +23,7 @@ STALL_S = 300  # a job with no progress for this long is stuck (an endless loop 
 MAX_JOB_S = 3600  # and no job runs longer than this, progress or not
 KEEP_JOBS = 200
 CACHE_MB = 400
+SLIDES = ("pptx_b64", "odp_b64")  # where a result holds its slides
 TEX_CACHE_MB = 200
 
 
@@ -129,7 +130,7 @@ class Job:
         if self.error:
             d["error"] = {k: v for k, v in self.error.items() if k != "detail" or v}
         if self.result:
-            d["result"] = {k: v for k, v in self.result.items() if with_pptx or k != "pptx_b64"}
+            d["result"] = {k: v for k, v in self.result.items() if with_pptx or k not in SLIDES}
             d["result"]["has_pptx"] = "pptx_b64" in self.result
         return d
 
@@ -342,7 +343,7 @@ class JobManager:
             self.mem_cache[key] = result
             while len(self.mem_cache) > 40:
                 self.mem_cache.popitem(last=False)
-        if "pptx_b64" not in result:  # previews stay in memory only
+        if not any(k in result for k in SLIDES):  # previews stay in memory only
             return
         try:
             (self.cache_dir / f"{key}.json").write_text(json.dumps(result))

@@ -67,6 +67,7 @@ The compiler works without the add-in, on any Manim scene:
 ```bash
 python -m manim2pptx scene.py MyScene -o out.pptx
 python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitude=40
+python -m manim2pptx scene.py MyScene -o out.odp      # for LibreOffice Impress
 ```
 
 | Option | Values | Meaning |
@@ -104,6 +105,20 @@ python -m manim2pptx scene.py MyScene -o out.pptx --pacing auto --param amplitud
    | `M2P_NOTES`, `M2P_TRANSITION`, `M2P_BG` | Marks of the notes, transition and background written, to tell yours from them |
 
 The output passes the ECMA-376 schema check (`tools/validate.py`).
+
+### For LibreOffice Impress
+
+Impress can't play Morph, but its effects can follow any list of values, so slides for it are written
+separately (`impress.py`, `motion.py`, `odp.py`), one per `play()`:
+
+- *Moving shapes.* A motion that keeps parallel lines parallel (a shift, a zoom, a turn, a shear, a line
+  being drawn) is one shape whose position, size, rotation, skew, colours and opacity follow Manim's frames
+  to within a pixel, whatever the path and easing.
+- *Copies.* An object that changes form (a curve becoming another) is shown as copies of the frames.
+- *Pictures.* With more than 120 shapes moving at once, or more than 900 copies even at 10 frames a second, the
+  frames in between are pictures. The step still starts and ends as shapes.
+
+`--mode` has no effect there. The slides carry the same tags, as attributes of the page.
 
 ## What a rebuild keeps
 
@@ -245,4 +260,7 @@ sideloaded are kept. `m2p ribbon` does it by hand, even when nothing changed.
   PowerPoint for Mac. Windows and PowerPoint on the web have not been tried by hand yet.
 - PowerPoint's Morph eases differently from Manim's `smooth`, so long Morphs can look slightly
   different. Flipbooks match Manim exactly but use more shapes.
+- LibreOffice Impress: tested on version 24.2 (Linux). It needs a moment to load the slide after a heavy step
+  (up to a few seconds for the 3D surfaces), and complicated steps run at 10 to 20 frames a second. A slide's
+  shapes all show at once while you edit it.
 - Requires Microsoft 365. Perpetual versions (PowerPoint 2019, 2021) lack the APIs the add-in uses.

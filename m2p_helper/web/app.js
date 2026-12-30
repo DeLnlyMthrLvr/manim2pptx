@@ -110,6 +110,7 @@ const App = {
       $("#set-upload-label").classList.remove("hidden");
       $("#btn-insert").textContent = "Download .pptx";
       $("#code-insert").textContent = "Download .pptx";
+      for (const b of [$("#btn-odp"), $("#code-odp")]) { b.classList.remove("hidden"); b.title = "An .odp file for LibreOffice Impress"; }
       $("#insert-info").textContent = "Ctrl+Enter downloads. Open the file and copy the slides into your deck, or use the add-in inside PowerPoint.";
       this.deckTheme = store.get("studioTheme", null);
       this.slide = store.get("studioSlide", null);
@@ -484,6 +485,7 @@ const App = {
     $("#btn-play").onclick = () => this.play();
     $("#btn-insert").onclick = () => this.insert();
     $("#btn-insert-new").onclick = () => this.insert({ asNew: true });
+    $("#btn-odp").onclick = () => this.insert({ app: "impress" });
     $("#btn-cancel").onclick = () => { if (this.insertCtl) this.insertCtl.abort(); };
     $("#opt-pacing").value = store.get("pacing", "markers");
     $("#opt-theme").value = store.get("look", this.inPPT ? "deck" : "dark");
@@ -666,11 +668,12 @@ const App = {
   play() { this.preview("animation"); },
 
   // ------------------------------------------------------------------ insert / update
-  async insert({ asNew = false } = {}) {
+  /** app: "impress" downloads the slides as an .odp file for LibreOffice Impress (studio only). */
+  async insert({ asNew = false, app } = {}) {
     if (!this.preset || this.busy) return;
     if (Object.keys(this.errors).length) { this.notice("Fix the highlighted fields first.", "bad"); return; }
     store.set("values." + this.preset.id, this.values);
-    await this.compileAndPlace(this.spec({ preview: "none" }), asNew ? null : this.editing, $("#insert-progress"), $("#btn-insert"), this.preset.id);
+    await this.compileAndPlace(this.spec({ preview: "none", app }), asNew ? null : this.editing, $("#insert-progress"), app ? $("#btn-odp") : $("#btn-insert"), this.preset.id);
   },
 
   /** Put a rebuilt animation (a finished job) in place of its old slides, with everything you added to them.
@@ -722,11 +725,11 @@ const App = {
       const job = await API.run(spec, (j) => { fill.style.width = `${Math.round((j.progress || 0) * 90)}%`; button.textContent = stageText(j.stage); },
         { signal: this.insertCtl.signal });
       button.textContent = this.studio ? "Preparing download…" : "Placing slides…";
-      const rebuilt = replaceScene && this.inPPT && !this.studio;
-      const { pptx_b64, report } = rebuilt ? {} : await API.pptx(job.id);
+      const rebuilt = replaceScene && this.inPPT && !this.studio, impress = spec.options.app === "impress";
+      const { pptx_b64, odp_b64, report } = rebuilt ? {} : await (impress ? API.odp : API.pptx)(job.id);
       fill.style.width = "100%";
       if (this.studio || !this.inPPT) {
-        download(pptx_b64, `${name || "animation"}.pptx`);
+        download(pptx_b64 || odp_b64, `${name || "animation"}.${impress ? "odp" : "pptx"}`);
         this.notice(`Downloaded ${report.slides} slides (${Math.round(report.bytes / 1024)} KB).`, "ok");
       } else if (replaceScene) {
         const done = await this.rebuild(replaceScene, job);
@@ -777,6 +780,7 @@ const App = {
     $("#code-preview").onclick = () => run("still");
     $("#code-play").onclick = () => run("animation");
     $("#code-insert").onclick = () => this.codeInsert();
+    $("#code-odp").onclick = () => this.codeInsert("impress");
     $("#code-save").onclick = () => this.savePreset();
   },
   renderTemplates() {
@@ -820,10 +824,10 @@ const App = {
       err.classList.remove("hidden");
     } finally { $("#code-busy").classList.add("hidden"); }
   },
-  async codeInsert() {
+  async codeInsert(app) {
     $("#code-error").classList.add("hidden");
     if (!(await this.codeAllowed())) return;
-    await this.compileAndPlace(this.codeSpec({ preview: "none" }), null, $("#code-progress"), $("#code-insert"), "scene");
+    await this.compileAndPlace(this.codeSpec({ preview: "none", app }), null, $("#code-progress"), app ? $("#code-odp") : $("#code-insert"), "scene");
   },
   async savePreset() {
     if (!(await this.codeAllowed())) return; // saving loads it: the helper runs the file
@@ -1568,7 +1572,8 @@ function isDark(hex) {
 }
 function download(b64, filename) {
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }));
+  const type = filename.endsWith(".odp") ? "application/vnd.oasis.opendocument.presentation" : "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
   const a = el("a", { href: url, download: filename });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
