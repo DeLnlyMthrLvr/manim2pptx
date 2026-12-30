@@ -31,8 +31,11 @@ def do_open(ctx, desktop, url):
     desktop.loadComponentFromURL(url, "_blank", 0, ())
 
 
-def do_menu(ctx, desktop, command):
-    ctx.ServiceManager.createInstanceWithContext("org.manim2pptx.Commands", ctx).trigger(command)
+def do_menu(ctx, desktop, url):
+    frame = desktop.CurrentComponent.CurrentController.Frame
+    ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx).executeDispatch(
+        frame, url, "_self", 0, ()
+    )
 
 
 def effects(page):

@@ -15,8 +15,8 @@ code runs.
   own between an animation's steps.
 - **Undo** in Impress takes a whole update back in one step.
 - **Footer and slide numbers in Impress**, from the panel's Settings, with one number per animation.
-- **Impress on a Mac:** installing the Manim menu could fail with "couldn't connect to pipe". The install no
-  longer starts a second program.
+- **Impress on a Mac:** installing the Manim menu could fail with "couldn't connect to pipe", because
+  macOS stops a program that LibreOffice uses for it. On a Mac the menu is now a script, which needs no such program.
 - **LibreOffice 26.8:** slides could not be inserted, because it no longer has a function the menu used.
 
 ## 1.3.0 (2026-12-30)

@@ -34,9 +34,11 @@ import os, m2p_presets
 from pathlib import Path
 from m2p_helper import oxt
 from m2p_helper.server import token
+if os.environ.get("AS_SCRIPT"): oxt.AS_SCRIPT = True  # as on a Mac
 out = oxt.build(Path(os.environ["M2P_HOME"], "manim2pptx.oxt"), "${BASE}", token(), "", {"categories": m2p_presets.CATEGORIES, "presets": m2p_presets.catalog()})
 tool = oxt.unopkg()
-print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toString().trim();
+print(oxt.install(out, tool) or oxt.installed(tool), oxt.command_url("COMMAND"))`], { env, cwd: ROOT }).toString().trim();
+  const menu = (command) => office("menu", made.split(" ").at(-1).replace("COMMAND", command));
   ok("the extension installs", /^\d+\.\d+\.\d+/.test(made), made);
   const KEY = fs.readFileSync(path.join(env.M2P_HOME, "token"), "utf8").trim();
 
@@ -50,7 +52,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
   fs.writeFileSync(deckFile, DECK);
   office("open", `file://${deckFile}`);
 
-  office("menu", "p_vector_addition");
+  menu("p_vector_addition");
   for (let i = 0; i < 50 && !fs.existsSync(opened); i++) await wait(100);
   const args = fs.readFileSync(opened, "utf8").trim();
   ok("the menu opens the panel in a window of its own", args.includes(`--app=${BASE}/addin/taskpane.html?impress=1&t=`) && args.includes(" --window-size"), args);
@@ -85,7 +87,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     ok("and leaves no hidden presentation open", st.documents === 1, st.documents);
 
     // live code follows the slide in view, and updates it in place
-    office("menu", "showSlide");
+    menu("showSlide");
     await until(() => App.view === "slide");
     office("go", 3);
     await until(() => /slide 3 of 7/.test(document.querySelector("#slide-where").textContent));
@@ -102,7 +104,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     ok("and stays on the slide you were on", st.at === 3, st.at);
 
     // the footer goes on every slide but the first, and an animation's slides share a number
-    office("menu", "showSettings");
+    menu("showSettings");
     await until(() => App.view === "settings");
     await page.$eval("#foot-text", (i) => { i.value = "A. Castoldi"; i.dispatchEvent(new Event("change")); });
     await page.click("#foot-numbers");
@@ -121,7 +123,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     const again = async () => { // Re-render, until it is done
       await idle();
       await page.evaluate(() => { document.querySelector("#notice").textContent = ""; });
-      office("menu", "rerenderSelected");
+      menu("rerenderSelected");
     };
     office("go", 2);
     await again();
@@ -151,7 +153,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     office("save", `file://${tmp}/saved.odp`, "reopen");
     const listed = async () => { // the list, once nothing refreshes it any more
       const turn = await page.evaluate(() => App.deckTurn || 0);
-      office("menu", "showDeck");
+      menu("showDeck");
       await until((t) => App.deckTurn > t && document.querySelectorAll("#deck-list .scene").length > 0, turn);
       await wait(1500);
       await until(() => document.querySelectorAll("#deck-list .scene").length > 0);
@@ -169,7 +171,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
 
     // a title: yours stays when you reword it on the slide, until you change it in the form
     office("go", 0);
-    office("menu", "p_linear_map");
+    menu("p_linear_map");
     await until(() => App.view === "form" && App.preset.id === "linear_map");
     const title = async (t) => { await page.evaluate((x) => { App.values.title = x; }, t); await idle(); await page.click("#btn-insert"); };
     await title("Shear");
@@ -180,7 +182,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     await until(() => /Updated/.test(document.querySelector("#notice").textContent));
     ok("a title you reworded stays", heads() === "Shear|Shear, slowly|Shear|Shear|Shear" && /1 edited title/.test(await notice()), heads() + (await notice()));
     office("go", 1);
-    office("menu", "editSelected");
+    menu("editSelected");
     await until(() => App.view === "form" && App.editing);
     await title("Shear map");
     await until(() => /Updated/.test(document.querySelector("#notice").textContent) && !App.busy);
@@ -191,20 +193,20 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
 
     // a surface: pictures and groups of hundreds of shapes
     office("go", 0);
-    office("menu", "p_surface_plot");
+    menu("p_surface_plot");
     await until(() => App.view === "form" && App.preset.id === "surface_plot");
     await idle();
     await page.evaluate(() => { App.values.resolution = 12; });
     await page.click("#btn-insert");
     await until(() => /Inserted 4 slides/.test(document.querySelector("#notice").textContent));
     ok("a 3D surface goes in", office("state").slides[2].tags > 5);
-    office("menu", "showDeck");
+    menu("showDeck");
     await until(() => [...document.querySelectorAll("#deck-list .tags")].some((e) => e.textContent === "Surface plot"));
     for (let i = 0; i < 4; i++) office("remove", 1);
 
     // your own code, then one of its slides duplicated: Impress drops a duplicated slide's tags
     office("go", 0);
-    office("menu", "showCode");
+    menu("showCode");
     await until(() => App.view === "code");
     await page.evaluate(() => { const t = document.querySelector("#code-editor"); t.value = "from manim import *\nclass One(Scene):\n    def construct(self):\n        self.play(FadeIn(Square()))\n"; t.dispatchEvent(new Event("input", { bubbles: true })); });
     await page.click("#code-insert");
@@ -229,7 +231,7 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
 
     // the presentation's look
     ok("the look of the presentation is read by itself", await page.evaluate(() => App.deckTheme.background === "#102030"));
-    office("menu", "matchTheme");
+    menu("matchTheme");
     await until(() => /Theme read/.test(document.querySelector("#notice").textContent));
     const t = await page.evaluate(() => ({ ...App.deckTheme, slide: App.slide }));
     ok("Match deck theme reads its colours, fonts and size", t.background === "#102030" && t.text === "#FFEEDD" && t.font === "DejaVu Serif" && Math.abs(t.slide.w - 10080000) < 1000,

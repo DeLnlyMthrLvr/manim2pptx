@@ -79,6 +79,9 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Break LibreOffice's uno program, as on the Macs where it never answers (m2p_helper/oxt.py)
+        run: printf '#!/bin/sh\nexit 1\n' > /Applications/LibreOffice.app/Contents/MacOS/uno
+
       - name: Impress
         working-directory: tests/js
         run: |
