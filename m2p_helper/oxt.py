@@ -172,10 +172,14 @@ def running() -> bool:
 
 
 def clean_env() -> dict[str, str]:
-    """This program's environment without what belongs to its own Python (a virtual environment, conda):
-    LibreOffice brings its own or uses the system's, and crashes with another one's libraries."""
+    """This program's environment without what belongs to its own Python (conda, pyenv, a virtual environment).
+    On Linux, LibreOffice uses the system's Python, and finds that one's folder through the python3 on the PATH: with
+    another Python 3.12 first there, it picked the wrong one and crashed."""
     ours = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX")
-    return {k: v for k, v in os.environ.items() if k not in ours}
+    env = {k: v for k, v in os.environ.items() if k not in ours}
+    if platform.system() == "Linux":
+        env["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    return env
 
 
 def _run(tool: str, *args: str) -> subprocess.CompletedProcess:
