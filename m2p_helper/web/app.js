@@ -121,7 +121,7 @@ const App = {
         this.renderPalettes();
         if (this.view === "deck") this.refreshDeck();
       });
-      $("#set-footer").classList.toggle("hidden", !PPT.syncFooter);
+      $("#set-footer").classList.remove("hidden");
       if (!PPT.supported()) this.notice("This PowerPoint is too old for the add-in's slide commands (PowerPoint API 1.5). Use Microsoft 365, or the studio in a browser.", "bad");
     } else {
       this.studio = true;
@@ -266,7 +266,7 @@ const App = {
   /** Bring every slide's footer up to date; `force` after a settings change, else only when the slides changed
    *  (checked every few seconds, and right after the add-in adds or removes slides). */
   async syncFooter(force = false) {
-    if (!this.inPPT || !PPT.supported() || !PPT.syncFooter || this.footerBusy) return;
+    if (!this.inPPT || !PPT.supported() || this.footerBusy) return;
     const cfg = this.footerConfig();
     let ids;
     try { ids = (await PPT.slideIds()).join(","); } catch (e) { return; }

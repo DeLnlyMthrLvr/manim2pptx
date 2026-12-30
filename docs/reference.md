@@ -143,6 +143,10 @@ If the animation now has fewer slides, it goes to the nearest one; if it has mor
 slide (a logo, say) is on the new ones too. A copy of an animation is an animation of its own: rebuilding one
 leaves the other alone.
 
+In Impress the extension does this itself, on the open presentation (`Yours` in `impress/manim.py`), and an update
+is one step to undo. A shape of yours goes in front of or behind the whole drawing there, not in between, and
+slides of your own between an animation's steps end up before it (the panel asks first).
+
 ## Code that travels with its slides
 
 Code often imports shared code from a file next to it (`from talk import *`) and reads pictures or data
@@ -280,8 +284,7 @@ sideloaded are kept. `m2p ribbon` does it by hand, even when nothing changed.
 - PowerPoint's Morph eases differently from Manim's `smooth`, so long Morphs can look slightly
   different. Flipbooks match Manim exactly but use more shapes.
 - LibreOffice Impress: tested on version 24.2 (Linux); not yet on Windows, on a Mac, or as a Flatpak or Snap. The
-  panel can't bring itself to the front when you choose from the menu while it is open. A rebuild doesn't carry over
-  what you added (it asks first), and there is no footer. It needs a moment to load the slide after a heavy step
-  (up to a few seconds for the 3D surfaces), and complicated steps run at 10 to 20 frames a second. A slide's
-  shapes all show at once while you edit it.
+  panel can't bring itself to the front when you choose from the menu while it is open. Impress needs a moment
+  to load the slide after a heavy step (up to a few seconds for the 3D surfaces), and complicated steps run at 10
+  to 20 frames a second. A slide's shapes all show at once while you edit it.
 - In PowerPoint, Microsoft 365 is required. Perpetual versions (PowerPoint 2019, 2021) lack the APIs the add-in uses.

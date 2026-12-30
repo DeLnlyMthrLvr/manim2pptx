@@ -97,12 +97,47 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     ok("an update replaces its slides in place", st.slides.length === n + 2 && st.slides[0].texts[0] === "First" && st.slides.at(-1).texts[0] === "Second", JSON.stringify(st.slides.map((s) => s.shapes)));
     ok("and stays on the slide you were on", st.at === 3, st.at);
 
-    // what you added is not lost without asking
-    office("write", 2, "My own remark");
-    office("menu", "rerenderSelected");
+    // the footer goes on every slide but the first, and an animation's slides share a number
+    office("menu", "showSettings");
+    await until(() => App.view === "settings");
+    await page.$eval("#foot-text", (i) => { i.value = "A. Castoldi"; i.dispatchEvent(new Event("change")); });
+    await page.click("#foot-numbers");
+    const footers = () => [0, 1, 5, 8].map((i) => Object.entries(office("look", i).texts).filter(([, v]) => v[0].startsWith("M2P ")).map(([t]) => t).sort().reverse().join("|"));
+    for (let i = 0; i < 40 && footers()[3] !== "A. Castoldi|3"; i++) await wait(500);
+    ok("footer and slide numbers", JSON.stringify(footers()) === JSON.stringify(["", "A. Castoldi|2", "A. Castoldi|2", "A. Castoldi|3"]), JSON.stringify(footers()));
+    await shot("settings");
+
+    // a rebuild keeps what you added
+    office("write", 2, "In front", 2000);
+    office("write", 2, "Behind", 5000, "behind");
+    office("write", 3, "On a click", 9000, "", "click");
+    office("note", 4, "Breathe here");
+    office("hide", 5);
+    const was = [2, 3].map((n) => office("look", n));
+    const again = async () => { // Re-render, until it is done
+      await idle();
+      await page.evaluate(() => { document.querySelector("#notice").textContent = ""; });
+      office("menu", "rerenderSelected");
+    };
+    office("go", 2);
+    await again();
+    await until(() => /Updated/.test(document.querySelector("#notice").textContent));
+    ok("a rebuild says what it kept", /Kept what you added: 3 shapes, 1 page of notes, 1 slide setting/.test(await notice()), await notice());
+    const now = [2, 3, 4, 5].map((n) => office("look", n));
+    const near = (a, b) => a && b && Math.abs(a[1] - b[1]) < 5 && Math.abs(a[2] - b[2]) < 5 && a[0] === b[0];
+    ok("your text boxes are where they were, in the same layer", near(now[0].texts["In front"], was[0].texts["In front"]) && near(now[0].texts.Behind, was[0].texts.Behind) &&
+       now[0].texts.Behind[3] === 0 && now[0].texts["In front"][3] > now[0].count - 4, JSON.stringify([was[0].texts, now[0].texts, now[0].count]));
+    ok("with their own effects", JSON.stringify(now[1].steps) === "[false,true]" && JSON.stringify(was[1].steps) === "[false,true]", JSON.stringify([was[1].steps, now[1].steps]));
+    ok("your notes and hidden slides stay", now[2].notes === "Breathe here" && now[3].visible === false && now[2].visible, JSON.stringify(now.slice(2)));
+    ok("nothing is doubled", office("state").slides.length === n + 2 && Object.values(now[0].texts).filter((v) => !v[0].startsWith("M2P ")).length === 2, JSON.stringify(now[0].texts));
+
+    // what can't be kept is asked about
+    office("go", 2);
+    office("move", 2);
+    await again();
     await until(() => !document.querySelector("#ask").classList.contains("hidden"));
     const asked = await page.$eval("#ask-body", (e) => e.textContent);
-    ok("a rebuild asks before it deletes what you added", /shapes, text or pictures you added \(slide 3\)/.test(asked), asked);
+    ok("a drawn shape you moved is asked about", /changes to the drawn shapes \(slide 3\)/.test(asked), asked);
     await shot("ask");
     await page.evaluate(() => [...document.querySelectorAll("#ask-buttons button")].find((b) => b.textContent === "Cancel").click());
     await idle();
@@ -127,6 +162,28 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     await until(() => /No Manim animations/.test(document.querySelector("#deck-sub").textContent));
     st = office("state");
     ok("Delete removes its slides only", st.slides.length === 2, st.slides.length);
+
+    // a title: yours stays when you reword it on the slide, until you change it in the form
+    office("go", 0);
+    office("menu", "p_linear_map");
+    await until(() => App.view === "form" && App.preset.id === "linear_map");
+    const title = async (t) => { await page.evaluate((x) => { App.values.title = x; }, t); await idle(); await page.click("#btn-insert"); };
+    await title("Shear");
+    await until(() => /Inserted 5 slides/.test(document.querySelector("#notice").textContent));
+    office("retitle", 2, "Shear, slowly");
+    const heads = () => office("state").slides.slice(1, 6).map((x) => x.texts.find((t) => !/^(A\. Castoldi|\d+)$/.test(t))).join("|");
+    await again();
+    await until(() => /Updated/.test(document.querySelector("#notice").textContent));
+    ok("a title you reworded stays", heads() === "Shear|Shear, slowly|Shear|Shear|Shear" && /1 edited title/.test(await notice()), heads() + (await notice()));
+    office("go", 1);
+    office("menu", "editSelected");
+    await until(() => App.view === "form" && App.editing);
+    await title("Shear map");
+    await until(() => /Updated/.test(document.querySelector("#notice").textContent) && !App.busy);
+    ok("unless you change it in the form too", heads() === Array(5).fill("Shear map").join("|"), heads());
+    for (let i = 0; i < 3 && !heads().startsWith("Shear|"); i++) office("undo"); // the footer's boxes are steps of their own
+    ok("Undo takes an update back in one step", heads() === "Shear|Shear, slowly|Shear|Shear|Shear" && office("state").slides.length === 7, heads());
+    for (let i = 0; i < 5; i++) office("remove", 1);
 
     // a surface: pictures and groups of hundreds of shapes
     office("go", 0);
@@ -153,6 +210,18 @@ print(oxt.install(out, tool) or oxt.installed(tool))`], { env, cwd: ROOT }).toSt
     st = office("state");
     ok("your own scene goes in from code", st.slides.length === 5 && st.slides[2].effects > 3, JSON.stringify(st.slides));
     ok("a duplicated slide knows where it came from", st.slides[3].tags > 5, JSON.stringify(st.slides.map((s) => s.tags)));
+
+    // the same code with one more step: what is yours stays with its line
+    office("write", 2, "At the square");
+    const grown = await page.evaluate(async () => {
+      const sc = (await PPT.scenes()).find((s) => s.scene === "One");
+      const source = "from manim import *\nclass One(Scene):\n    def construct(self):\n        self.play(FadeIn(Square()))\n        self.play(FadeIn(Circle()))\n        self.play(FadeIn(Dot()))\n";
+      const job = await API.run({ kind: "code", source, scene: "One", trust: true, options: { pacing: "click", preview: "none" } });
+      return App.rebuild(sc, job);
+    });
+    st = office("state");
+    ok("an animation that gains steps keeps what you added in its place", /4 slides replace/.test(grown) &&
+       st.slides.findIndex((x) => x.texts.includes("At the square")) === 2 && st.slides.filter((x) => x.texts.includes("At the square")).length === 1, grown + JSON.stringify(st.slides.map((x) => x.texts)));
 
     // the presentation's look
     ok("the look of the presentation is read by itself", await page.evaluate(() => App.deckTheme.background === "#102030"));

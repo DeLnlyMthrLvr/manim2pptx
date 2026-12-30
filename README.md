@@ -97,8 +97,7 @@ the slides of one animation share one number.
 
 **In LibreOffice Impress.** `m2p setup` adds a **Manim** menu to Impress too. It opens the same panel in a window
 of its own, and the slides it makes use Impress's own effects: shapes again, no video. A presentation belongs to one app:
-animations made for Impress don't move in PowerPoint, and the other way round. Not there yet in Impress: the
-footer, and carrying your own text boxes over when an animation is rebuilt (the panel asks first).
+animations made for Impress don't move in PowerPoint, and the other way round.
 
 ![The add-in in a browser (studio mode): a preset's form on the left, a live preview on the right](docs/images/studio.jpg)
 

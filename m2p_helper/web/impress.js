@@ -41,12 +41,7 @@ if (new URLSearchParams(location.search).has("impress")) PPT = (() => {
     return { ids: selected, scenes: (await animations(slides)).filter((s) => s.slides.some((x) => selected.includes(x.id))) };
   });
 
-  const replace = inTurn(async (scene, job, keep = 0) => {
-    const fresh = await call("insert", { job, after: scene.slides[scene.slides.length - 1].id });
-    await call("delete", { ids: scene.slides.map((s) => s.id) });
-    if (keep > 0) await call("select", { ids: [fresh[Math.min(keep, fresh.length - 1)]] });
-    return fresh;
-  });
+  const replace = inTurn((scene, job, keep = 0) => call("replace", { job, ids: scene.slides.map((s) => s.id), keep }));
 
   /** What you added to an animation's slides, before they are replaced. */
   const additions = async (job, sc) => ({ ...(await call("additions", { ids: sc.slides.map((s) => s.id) })), slides: job.id, report: job.result.report });
@@ -84,6 +79,9 @@ if (new URLSearchParams(location.search).has("impress")) PPT = (() => {
     additions, replace,
     deleteScene: (sc) => call("delete", { ids: sc.slides.map((s) => s.id) }),
     selectSlides: (ids) => call("select", { ids }),
-    syncFooter: null,
+    syncFooter: inTurn(async ({ text, numbers, skipFirst, font, colour }) => {
+      const uids = new Set((await read()).slides.map((s) => s.tags.M2P_SCENE_UID).filter(Boolean));
+      return call("footer", { text, numbers, skip_first: skipFirst, font, plain: colour(null), colours: Object.fromEntries([...uids].map((u) => [u, colour(u)])) });
+    }),
   };
 })();
