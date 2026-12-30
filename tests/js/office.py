@@ -164,6 +164,10 @@ def do_undo(ctx, desktop):
     desktop.CurrentComponent.UndoManager.undo()
 
 
+def do_redo(ctx, desktop):
+    desktop.CurrentComponent.UndoManager.redo()
+
+
 def do_look(ctx, desktop, n):
     """Everything on one slide that isn't a drawing."""
     page = desktop.CurrentComponent.DrawPages.getByIndex(int(n))
